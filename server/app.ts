@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import {
+  applySavePlan,
+  assertGitRepository,
   browseDirectory,
   clearProjectIdentity,
   commitStaged,
@@ -17,6 +19,7 @@ import {
   readRepositorySnapshot,
   readIdentity,
   readWorkingFileDiff,
+  readWorkingState,
   saveIdentity,
   stageFiles,
   suggestDirectories,
@@ -126,6 +129,18 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   );
   action("/api/actions/unstage", filesSchema, "Provide a repository path and a list of files.", (data) =>
     unstageFiles(data.path, data.files)
+  );
+  action(
+    "/api/actions/apply",
+    z.object({
+      path: z.string().min(1),
+      version: z.string().min(1),
+      include: z.array(z.string().min(1)).max(500),
+      leaveOut: z.array(z.string().min(1)).max(500),
+      message: z.string().trim().min(1).max(5000).optional()
+    }),
+    "Choose up to 500 files at a time and check your save note.",
+    (data) => applySavePlan(data.path, data)
   );
   action(
     "/api/actions/commit",
@@ -244,6 +259,20 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     }
   });
 
+  app.post("/api/status", async (request, response) => {
+    const parsed = z.object({ path: z.string().min(1) }).safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({ error: "Choose a project folder." });
+      return;
+    }
+    try {
+      const root = await assertGitRepository(parsed.data.path);
+      response.json(await readWorkingState(root));
+    } catch {
+      response.status(422).json({ error: "Could not check for changes. Check the project folder and refresh." });
+    }
+  });
+
   app.post("/api/commit", async (request, response) => {
     const schema = z.object({
       path: z.string().min(1),
@@ -296,6 +325,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   app.post("/api/working-diff", async (request, response) => {
     const schema = z.object({
       path: z.string().min(1),
+      scope: z.enum(["staged", "unstaged", "all"]).optional(),
       filePath: z.string().min(1)
     });
 
@@ -306,7 +336,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     }
 
     try {
-      const diff = await readWorkingFileDiff(parsed.data.path, parsed.data.filePath);
+      const diff = await readWorkingFileDiff(parsed.data.path, parsed.data.filePath, parsed.data.scope);
       response.json(diff);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unable to read working tree diff.";

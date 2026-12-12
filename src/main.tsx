@@ -17,6 +17,8 @@ import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
 import { App } from "./ui/App";
 import "./styles.css";
+import "./ui/edits.css";
+import "./ui/demo/demo.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

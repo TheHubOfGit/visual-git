@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
 import { watch, type FSWatcher } from "node:fs";
-import { access, open, readdir, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, lstat, open, readlink, readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { describePlan, inclusion, isConflict, quoteArg, selectionCommands } from "../src/lib/edits";
 import { gitLogFormat, parseChangedFiles, parseGitLog } from "../src/lib/gitLog";
 import type {
   CommitIdentity,
@@ -15,7 +17,10 @@ import type {
   GitCommitDetails,
   GitFileDiff,
   GitRepositorySnapshot,
-  GitStatusFile
+  GitStatusFile,
+  GitWorkingState,
+  SavePlan,
+  WorkingDiffScope
 } from "../src/lib/types";
 
 const execFileAsync = promisify(execFile);
@@ -74,28 +79,66 @@ export async function isGitRepository(repoPath: string): Promise<boolean> {
 
 export async function assertGitRepository(repoPath: string): Promise<string> {
   const parsed = repoPathSchema.parse(repoPath);
-  const pathStat = await stat(parsed);
-  if (!pathStat.isDirectory()) {
-    throw new Error("Path must be a directory.");
+  const info = await stat(parsed).catch(() => null);
+  if (!info) throw new Error("That folder is missing or cannot be opened. Browse to choose another folder.");
+  if (!info.isDirectory()) throw new Error("Choose the project folder instead of an individual file.");
+  try {
+    // Status paths are relative to the top level, even if someone picked a subfolder.
+    const root = await runGit(parsed, ["rev-parse", "--show-toplevel"]);
+    return path.resolve(root.replace(/\r?\n$/, ""));
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Git is not installed")) throw error;
+    if (/not a git repository|must be run in a work tree/i.test(String(error))) {
+      throw new Error("This folder has no Git history. Browse to choose a folder marked “Git project”.");
+    }
+    throw new Error("Git could not read this project. Check that you can open the folder and try again.");
   }
-
-  await access(parsed);
-  const gitDir = (await runGit(parsed, ["rev-parse", "--git-dir"])).trim();
-  if (!gitDir) {
-    throw new Error("Path is not a Git repository.");
-  }
-  return parsed;
 }
 
-function parseStatus(rawStatus: string): GitStatusFile[] {
-  return rawStatus
-    .split("\0")
-    .filter(Boolean)
-    .map((entry) => ({
-      index: entry.slice(0, 1).trim() || " ",
-      workingTree: entry.slice(1, 2).trim() || " ",
-      path: entry.slice(3)
+/** Porcelain v2 includes the branch, the index blob IDs and NUL-separated rename pairs. */
+export async function readWorkingState(repoPath: string): Promise<GitWorkingState> {
+  const raw = await runGit(repoPath, [
+    "--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "--untracked-files=all"
+  ]);
+  const entries = raw.split("\0");
+  const files: GitStatusFile[] = [];
+  let head = "";
+  let currentBranch = "(detached)";
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.startsWith("# branch.oid ")) {
+      const oid = entry.slice(13);
+      if (oid !== "(initial)") head = oid;
+    } else if (entry.startsWith("# branch.head ")) {
+      currentBranch = entry.slice(14);
+    } else if (entry.startsWith("? ")) {
+      files.push({ path: entry.slice(2), index: "?", workingTree: "?" });
+    } else if (entry[0] === "1" || entry[0] === "2" || entry[0] === "u") {
+      const rename = entry[0] === "2";
+      const conflict = entry[0] === "u";
+      const fields = conflict ? 10 : rename ? 9 : 8;
+      const name = entry.split(" ").slice(fields).join(" ");
+      files.push({
+        path: name,
+        oldPath: rename ? entries[++i] : undefined,
+        index: conflict ? "U" : entry[2] === "." ? " " : entry[2],
+        workingTree: conflict ? "U" : entry[3] === "." ? " " : entry[3]
+      });
+    }
+  }
+
+  // Another edit of an already-modified file leaves the status letters unchanged.
+  // Include filesystem stamps, without re-reading file contents on every status check.
+  const fingerprint = createHash("sha256").update(raw);
+  const edited = files.filter((file) => file.workingTree !== " ");
+  for (let i = 0; i < edited.length; i += 64) {
+    const stamps = await Promise.all(edited.slice(i, i + 64).map(async (file) => {
+      const info = await lstat(path.join(repoPath, file.path), { bigint: true }).catch(() => null);
+      return info ? `${info.mtimeNs}/${info.ctimeNs}/${info.size}` : "-";
     }));
+    fingerprint.update(stamps.join("\0"));
+  }
+  return { head, currentBranch, status: { clean: files.length === 0, files, version: fingerprint.digest("hex") } };
 }
 
 async function detectDefaultBranch(repoPath: string, currentBranch: string): Promise<string> {
@@ -157,11 +200,10 @@ function truncatePatch(patch: string): GitFileDiff {
 
 export async function readRepositorySnapshot(repoPath: string, maxCount = 300): Promise<GitRepositorySnapshot> {
   const resolvedPath = await assertGitRepository(repoPath);
-  const [branch, head, remotesRaw, statusRaw, logRaw] = await Promise.all([
-    runGit(resolvedPath, ["branch", "--show-current"]).catch(() => ""),
-    runGit(resolvedPath, ["rev-parse", "--short", "HEAD"]).catch(() => ""),
+  const logFormat = ["--decorate=full", "--date=iso-strict", `--pretty=format:${gitLogFormat}`];
+  const [state, remotesRaw, logRaw] = await Promise.all([
+    readWorkingState(resolvedPath),
     runGit(resolvedPath, ["remote", "-v"]).catch(() => ""),
-    runGit(resolvedPath, ["status", "--porcelain=v1", "-z"]),
     runGit(resolvedPath, [
       "log",
       "--branches",
@@ -170,16 +212,12 @@ export async function readRepositorySnapshot(repoPath: string, maxCount = 300): 
       "HEAD",
       "--topo-order",
       "--date-order",
-      "--decorate=full",
       `--max-count=${maxCount + 1}`,
-      "--date=iso-strict",
-      `--pretty=format:${gitLogFormat}`
-    ]).catch(() => "")
+      ...logFormat
+    ]).catch(() => null)
   ]);
 
-  const currentBranch = branch.trim() || "(detached)";
-  const defaultBranch = await detectDefaultBranch(resolvedPath, currentBranch);
-  const statusFiles = parseStatus(statusRaw);
+  const defaultBranch = await detectDefaultBranch(resolvedPath, state.currentBranch);
   const remotes = Array.from(
     new Set(
       remotesRaw
@@ -189,21 +227,24 @@ export async function readRepositorySnapshot(repoPath: string, maxCount = 300): 
     )
   );
 
-  const parsedCommits = parseGitLog(logRaw);
+  if (state.head && logRaw === null) throw new Error("Could not read this project’s history. Refresh to try again.");
+  const parsedCommits = parseGitLog(logRaw ?? "");
   const truncated = parsedCommits.length > maxCount;
   const commits = truncated ? parsedCommits.slice(0, maxCount) : parsedCommits;
+
+  // Reserve a row for the current branch even when every recent commit belongs
+  // to other branches. A person should always be able to find their own stop.
+  if (state.head && truncated && !commits.some((commit) => commit.hash === state.head)) {
+    const [current] = parseGitLog(await runGit(resolvedPath, ["log", "-1", ...logFormat, state.head]));
+    if (current) commits[commits.length - 1] = current;
+  }
 
   return {
     path: resolvedPath,
     name: path.basename(resolvedPath),
-    currentBranch,
+    ...state,
     defaultBranch,
-    head: head.trim(),
     remotes,
-    status: {
-      clean: statusFiles.length === 0,
-      files: statusFiles
-    },
     commits,
     truncated
   };
@@ -283,62 +324,53 @@ export async function readCommitFileDiff(
   return truncatePatch(patch);
 }
 
-export async function readWorkingFileDiff(repoPath: string, filePath: string): Promise<GitFileDiff> {
-  const resolvedPath = await assertGitRepository(repoPath);
-  const targetPath = path.resolve(resolvedPath, filePath);
-  if (targetPath !== resolvedPath && !targetPath.startsWith(`${resolvedPath}${path.sep}`)) {
-    throw new Error("Invalid file path.");
-  }
+export async function readWorkingFileDiff(
+  repoPath: string,
+  filePath: string,
+  scope: WorkingDiffScope = "all"
+): Promise<GitFileDiff> {
+  const root = await assertGitRepository(repoPath);
+  const [name] = safeRepoFiles(root, [filePath]);
+  const { status, head } = await readWorkingState(root);
+  const file = status.files.find((f) => f.path === name);
+  if (!file) throw new Error("That file has changed since you opened it. Refresh to review the latest edits.");
 
-  const statusRaw = await runGit(resolvedPath, ["status", "--porcelain=v1", "-z", "--", filePath]).catch(() => "");
-  const isUntracked = statusRaw.startsWith("?? ");
-
-  if (!isUntracked) {
-    const hasHead = await runGit(resolvedPath, ["rev-parse", "--verify", "HEAD"])
-      .then(() => true)
-      .catch(() => false);
-    const args = hasHead
-      ? ["diff", "--no-color", "--unified=3", "HEAD", "--", filePath]
-      : ["diff", "--no-color", "--unified=3", "--cached", "--", filePath];
-    const patch = await runGit(resolvedPath, args);
-    if (patch.trim()) {
-      return truncatePatch(patch);
+  if (file.index === "?" && scope !== "staged") {
+    const target = path.resolve(root, name);
+    const info = await lstat(target);
+    if (info.isSymbolicLink()) return newFileDiff(name, await readlink(target), false, "120000");
+    if (!info.isFile()) throw new Error("This is a folder. Select a file inside it to see its changes.");
+    const handle = await open(target, "r");
+    try {
+      const buffer = Buffer.alloc(Math.min(info.size, MAX_PATCH_CHARS));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      const content = buffer.subarray(0, bytesRead);
+      if (content.includes(0)) return { patch: `Binary file ${name} (${info.size} bytes)`, truncated: false };
+      return newFileDiff(name, content.toString("utf8"), info.size > bytesRead, info.mode & 0o111 ? "100755" : "100644");
+    } finally {
+      await handle.close();
     }
   }
 
-  // Fallback for untracked files or empty index diff: read up to MAX_PATCH_CHARS.
-  const handle = await open(targetPath, "r");
-  try {
-    const info = await handle.stat();
-    if (!info.isFile()) {
-      return { patch: "", truncated: false };
-    }
-    const readSize = Math.min(info.size, MAX_PATCH_CHARS);
-    const buffer = Buffer.alloc(readSize);
-    await handle.read(buffer, 0, readSize, 0);
-    if (buffer.includes(0)) {
-      return {
-        patch: `Binary file ${filePath} (${info.size} bytes)`,
-        truncated: false
-      };
-    }
-    const text = buffer.toString("utf8");
-    const lines = text.split("\n");
-    const header = [
-      `diff --git a/${filePath} b/${filePath}`,
-      "new file mode 100644",
-      "--- /dev/null",
-      `+++ b/${filePath}`,
-      `@@ -0,0 +1,${lines.length} @@`
-    ];
-    const body = lines.map((line) => `+${line}`).join("\n");
-    return {
-      patch: `${header.join("\n")}\n${body}`,
-      truncated: info.size > MAX_PATCH_CHARS
-    };
-  } finally {
-    await handle.close();
+  // A staged preview compares HEAD to the index. A later edit compares the index
+  // to the working tree. Neither may fall back to reading the whole file.
+  const revisions = scope === "staged" ? ["--cached"] : scope === "unstaged" ? [] : [head || EMPTY_TREE_HASH];
+  const paths = file.oldPath && scope !== "unstaged" ? [file.oldPath, name] : [name];
+  return truncatePatch(await runGit(root, [
+    "--literal-pathspecs", "diff", "--no-color", "--unified=3", "-M", ...revisions, "--", ...paths
+  ]));
+}
+
+function newFileDiff(name: string, text: string, truncated: boolean, mode: string): GitFileDiff {
+  const lines = text ? text.replace(/\n$/, "").split("\n") : [];
+  const patch = [`diff --git a/${name} b/${name}`, `new file mode ${mode}`];
+  if (lines.length) {
+    patch.push("--- /dev/null", `+++ b/${name}`, `@@ -0,0 +1,${lines.length} @@`);
+    for (const line of lines) patch.push(`+${line}`);
+    if (!text.endsWith("\n") && !truncated) patch.push("\\ No newline at end of file");
   }
+  const result = truncatePatch(patch.join("\n"));
+  return { ...result, truncated: truncated || result.truncated };
 }
 
 export async function compareBranches(
@@ -528,10 +560,6 @@ export type GitActionResult = {
   hash?: string;
 };
 
-function quoteArg(value: string): string {
-  return /^[\w@%+=:,./-]+$/.test(value) ? value : `"${value.replace(/(["\\$`])/g, "\\$1")}"`;
-}
-
 /** Turn git's stderr into a sentence a newcomer can act on. */
 export function explainGitError(error: unknown, fallback: string): string {
   const raw =
@@ -577,11 +605,11 @@ export function explainGitError(error: unknown, fallback: string): string {
 
 function safeRepoFiles(repoPath: string, files: string[]): string[] {
   return files.map((file) => {
-    if (!file || file.startsWith("-") || file.includes("\0")) {
+    if (!file || path.isAbsolute(file) || file.includes("\0")) {
       throw new Error("Invalid file path.");
     }
     const target = path.resolve(repoPath, file);
-    if (!target.startsWith(`${repoPath}${path.sep}`)) {
+    if (!target.startsWith(repoPath.endsWith(path.sep) ? repoPath : `${repoPath}${path.sep}`) || target === repoPath) {
       throw new Error("Invalid file path.");
     }
     return file;
@@ -601,7 +629,7 @@ function countLabel(count: number, noun: string): string {
 export async function stageFiles(repoPath: string, files: string[]): Promise<GitActionResult> {
   const resolvedPath = await assertGitRepository(repoPath);
   const safeFiles = safeRepoFiles(resolvedPath, files);
-  await runGit(resolvedPath, ["add", "--", ...safeFiles]);
+  await runGit(resolvedPath, ["--literal-pathspecs", "add", "--", ...safeFiles]);
   return {
     ok: true,
     summary: `${countLabel(safeFiles.length, "file")} will be included in your next save point.`,
@@ -615,7 +643,7 @@ export async function unstageFiles(repoPath: string, files: string[]): Promise<G
   const args = (await hasHeadCommit(resolvedPath))
     ? ["restore", "--staged", "--", ...safeFiles]
     : ["rm", "--cached", "-q", "--", ...safeFiles];
-  await runGit(resolvedPath, args);
+  await runGit(resolvedPath, ["--literal-pathspecs", ...args]);
   return {
     ok: true,
     summary: `${countLabel(safeFiles.length, "file")} left out of your next save point. Your edits are untouched.`,
@@ -637,10 +665,66 @@ export async function commitStaged(repoPath: string, message: string): Promise<G
   const hash = (await runGit(resolvedPath, ["rev-parse", "HEAD"])).trim();
   return {
     ok: true,
-    summary: `Saved a new save point with ${countLabel(staged.length, "file")}. It exists only on this computer until you push.`,
+    summary: `Saved ${countLabel(staged.length, "file")} on this computer.`,
     command: `git commit -m ${quoteArg(trimmed.split("\n")[0])}`,
     hash
   };
+}
+
+// Two tabs can review the same project. Do not interleave the Git commands
+// from two confirmed selections for the same working folder.
+const applying = new Set<string>();
+
+/** Recheck the reviewed version before changing Git. */
+export async function applySavePlan(repoPath: string, plan: SavePlan): Promise<GitActionResult> {
+  const root = await assertGitRepository(repoPath);
+  if (applying.has(root)) throw new Error("Another save is in progress. Give it a moment and review again.");
+  applying.add(root);
+  try {
+    return await applyReviewedSelection(root, plan);
+  } finally {
+    applying.delete(root);
+  }
+}
+
+async function applyReviewedSelection(root: string, plan: SavePlan): Promise<GitActionResult> {
+  const before = await readWorkingState(root);
+  if (plan.version !== before.status.version) {
+    throw new Error("The project changed during review. Check the latest files before continuing.");
+  }
+  if (before.status.files.some(isConflict)) throw new Error("Resolve the conflicting edits before saving.");
+  const files = new Map(before.status.files.map((file) => [file.path, file]));
+  const paths = [...plan.include, ...plan.leaveOut];
+  if (paths.length > 500 || new Set(paths).size !== paths.length || paths.some((name) => !files.has(name))) {
+    throw new Error("Check the file selection and try again.");
+  }
+  const expected = new Set(before.status.files.filter((f) => inclusion(f) !== "none").map((f) => f.path));
+  for (const name of plan.leaveOut) expected.delete(name);
+  for (const name of plan.include) expected.add(name);
+  if (plan.message !== undefined && !plan.message.trim()) throw new Error("Write a short note describing what you changed.");
+  if (plan.message && !expected.size) throw new Error("Include at least one file before saving.");
+  if (!plan.message && !paths.length) throw new Error("No new file choices to apply.");
+
+  const commands = selectionCommands(before, plan);
+  for (const args of commands) {
+    safeRepoFiles(root, args.slice(args.indexOf("--") + 1));
+    await runGit(root, ["--literal-pathspecs", ...args]);
+  }
+  const command = describePlan(before, plan);
+  if (!plan.message) {
+    return { ok: true, command, summary: "Updated your selection. Your files are unchanged on disk." };
+  }
+  if (commands.length) {
+    const after = await readWorkingState(root);
+    const staged = after.status.files.filter((f) => inclusion(f) !== "none");
+    if (before.head !== after.head || before.currentBranch !== after.currentBranch ||
+        staged.length !== expected.size || staged.some((f) => !expected.has(f.path))) {
+      throw new Error("The included files changed. No save point was made. Review the current selection.");
+    }
+  }
+  const result = await commitStaged(root, plan.message);
+  const destination = before.currentBranch === "(detached)" ? "on this computer" : `to ${before.currentBranch}`;
+  return { ...result, command, summary: `Saved ${countLabel(expected.size, "file")} ${destination}.` };
 }
 
 export async function switchBranch(repoPath: string, branch: string): Promise<GitActionResult> {
@@ -655,7 +739,7 @@ export async function switchBranch(repoPath: string, branch: string): Promise<Gi
   await runGit(resolvedPath, ["switch", safeBranch]);
   return {
     ok: true,
-    summary: `Switched to ${safeBranch}. Your files now match that line of work.`,
+    summary: `Switched to ${safeBranch}.`,
     command: `git switch ${quoteArg(safeBranch)}`
   };
 }

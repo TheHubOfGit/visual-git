@@ -2,7 +2,19 @@
 
 Visual Git is a local web app that draws a project's Git history as a map and explains it in plain words. It is made for people who do not know Git yet.
 
+## Learn Git with a picnic plan
+
+Choose **Learn Git** in the toolbar, **Try the demo** on the opening screen or **Try the interactive demo** in the Guide. You can start without a repository, including in read-only mode.
+
+Plan a picnic with Sam and watch one file move from the working folder to the staging area and into history. Choose a snack, solve a merge conflict, share changes and recover a lost commit. The later chapters cover review, tags, rebase, cherry-pick, blame and bisect. The final exercise lets you try different sequences of edits, commits and pushes.
+
+Select a chapter to start from a prepared example. Select any stop to inspect its snapshot. **Auto-play** pauses at questions and choices. **Exit demo** returns to your project and keeps the lesson in memory until you refresh or close the tab. **Start over** clears practice progress.
+
+The demo simulates Git in the browser. Commands and short commit IDs illustrate the example. No demo action runs Git, changes files or contacts a remote.
+
 ## Install
+
+Download [Windows (.zip)](https://github.com/TheHubOfGit/visual-git/releases/download/v0.4.0/visual-git-0.4.0.zip) or [macOS and Linux (.tar.gz)](https://github.com/TheHubOfGit/visual-git/releases/download/v0.4.0/visual-git-0.4.0.tar.gz). See [the latest release](https://github.com/TheHubOfGit/visual-git/releases/latest) for updates.
 
 Visual Git runs entirely on your own computer. Neither installer needs administrator rights or sudo.
 
@@ -72,6 +84,14 @@ Open the Vite URL printed by the terminal, then enter an absolute path to a loca
 
 Looking around never changes a repository. Visual Git only changes one when you confirm one of its built-in actions (include or leave out files, save a commit, switch branch, create a branch). Start it with `--read-only` to turn those off.
 
+## Review and save edits
+
+Select **Review edits**, the **Edits** tab, or the dashed **Unsaved edits** stop. Choose a file to see what would go into the save. If Git already has an earlier version selected, the preview separates those edits from later ones. You can keep just the earlier edits, include the latest version, or leave the file out.
+
+Write a note and choose **Review save**. Check the included files, anything staying in your folder, and the Git commands. **Save now** creates the local commit. To stage or unstage files without committing, choose **Review selection only** and then **Apply selection**.
+
+File choices and notes stay in memory for each project and branch while you navigate. Reloading or closing the page clears those drafts. Visual Git rechecks the files before applying a review. If the project has changed, review the updated selection.
+
 ## What It Shows
 
 - A rail map of history: one row per commit (oldest at the top), one coloured track per branch, tracks reused once a branch has merged, dated headings, and a "You are here" marker on the checked-out commit
@@ -80,8 +100,10 @@ Looking around never changes a repository. Visual Git only changes one when you 
 - Unsaved edits drawn as a dashed stop after "You are here", grouped into ready to save, not included yet, and new files, with per-file diffs
 - Safe actions, each showing what will happen and the equivalent Git command: stage, unstage, commit, switch branch, create a branch (also from any commit)
 - Per-commit changed files with inline and side-by-side diffs, branch comparison with map highlighting, search with match stepping, follow-a-branch tracing
-- Three looks: Transit map (default), Logbook, and Blueprint
-- Live `.git` watching, folder autocomplete, keyboard navigation (`j`/`k`/`p`/`/`/`d`), and shareable `?path=&commit=` URLs
+- Transit map, Logbook, and Blueprint in **Settings**. Narrow windows show one section at a time with **History** and **Edits** in the navigation.
+- A pinned current branch. Selecting another branch previews its history. The switch action appears with the preview.
+- Search starts with up to 300 save points. **Search older history** loads another batch, up to 5,000 in total.
+- Live `.git` watching, working folder checks while visible and on return, manual refresh, folder autocomplete, keyboard navigation (`j`/`k`/`p`/`/`/`d`), and shareable `?path=&commit=` URLs
 
 ## Scripts
 

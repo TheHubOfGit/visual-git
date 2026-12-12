@@ -7,7 +7,10 @@ import type {
   GitCommitDetails,
   GitActionResult,
   GitFileDiff,
-  GitRepositorySnapshot
+  GitRepositorySnapshot,
+  GitWorkingState,
+  SavePlan,
+  WorkingDiffScope
 } from "./lib/types";
 
 async function postJson<T>(url: string, body: unknown, fallbackError: string, signal?: AbortSignal): Promise<T> {
@@ -38,6 +41,10 @@ export function loadRepository(path: string, maxCount = 300): Promise<GitReposit
   return postJson<GitRepositorySnapshot>("/api/repository", { path, maxCount }, "Unable to load repository.");
 }
 
+export function loadWorkingState(path: string, signal?: AbortSignal): Promise<GitWorkingState> {
+  return postJson<GitWorkingState>("/api/status", { path }, "Could not check for changes.", signal);
+}
+
 export function loadCommitDetails(
   path: string,
   hash: string,
@@ -64,11 +71,12 @@ export function loadCommitFileDiff(
 export function loadWorkingFileDiff(
   path: string,
   filePath: string,
+  scope: WorkingDiffScope,
   signal?: AbortSignal
 ): Promise<GitFileDiff> {
   return postJson<GitFileDiff>(
     "/api/working-diff",
-    { path, filePath },
+    { path, filePath, scope },
     "Unable to load working tree diff.",
     signal
   );
@@ -121,6 +129,7 @@ function action(route: string, body: unknown): Promise<GitActionResult> {
 export const stageFiles = (path: string, files: string[]) => action("stage", { path, files });
 export const unstageFiles = (path: string, files: string[]) => action("unstage", { path, files });
 export const commitStaged = (path: string, message: string) => action("commit", { path, message });
+export const applySavePlan = (path: string, plan: SavePlan) => action("apply", { path, ...plan });
 export const switchBranch = (path: string, branch: string) => action("switch", { path, branch });
 export const createBranch = (path: string, name: string, startPoint?: string) =>
   action("create-branch", { path, name, startPoint });

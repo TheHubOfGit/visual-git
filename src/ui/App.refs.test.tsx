@@ -10,9 +10,8 @@ const loadWorkingFileDiff = vi.fn();
 const compareBranches = vi.fn();
 const loadBranchFileDiff = vi.fn();
 const suggestDirectories = vi.fn();
-const stageFiles = vi.fn();
-const unstageFiles = vi.fn();
-const commitStaged = vi.fn();
+const loadWorkingState = vi.fn();
+const applySavePlan = vi.fn();
 const switchBranch = vi.fn();
 const createBranch = vi.fn();
 const loadIdentity = vi.fn();
@@ -32,14 +31,13 @@ vi.mock("../api", () => ({
   loadCommitDetails: (path: string, hash: string) => loadCommitDetails(path, hash),
   loadCommitFileDiff: (path: string, hash: string, filePath: string, oldPath?: string) =>
     loadCommitFileDiff(path, hash, filePath, oldPath),
-  loadWorkingFileDiff: (path: string, filePath: string) => loadWorkingFileDiff(path, filePath),
+  loadWorkingFileDiff: (path: string, filePath: string, scope: string) => loadWorkingFileDiff(path, filePath, scope),
   compareBranches: (path: string, base: string, head: string) => compareBranches(path, base, head),
   loadBranchFileDiff: (path: string, base: string, head: string, filePath: string, oldPath?: string) =>
     loadBranchFileDiff(path, base, head, filePath, oldPath),
   suggestDirectories: (prefix: string) => suggestDirectories(prefix),
-  stageFiles: (path: string, files: string[]) => stageFiles(path, files),
-  unstageFiles: (path: string, files: string[]) => unstageFiles(path, files),
-  commitStaged: (path: string, message: string) => commitStaged(path, message),
+  applySavePlan: (path: string, plan: unknown) => applySavePlan(path, plan),
+  loadWorkingState: (path: string) => loadWorkingState(path),
   switchBranch: (path: string, branch: string) => switchBranch(path, branch),
   createBranch: (path: string, name: string, startPoint?: string) => createBranch(path, name, startPoint),
   loadIdentity: (path?: string | null) => loadIdentity(path),
@@ -57,7 +55,7 @@ const snapshot: GitRepositorySnapshot = {
   defaultBranch: "main",
   head: "aaa1111",
   remotes: ["origin"],
-  status: { clean: true, files: [] },
+  status: { clean: true, files: [], version: "clean" },
   truncated: false,
   commits: [
     {
@@ -105,6 +103,7 @@ const dirtySnapshot: GitRepositorySnapshot = {
   ...snapshot,
   status: {
     clean: false,
+    version: "edits",
     files: [
       { path: "staged.ts", index: "A", workingTree: " " },
       { path: "modified.ts", index: " ", workingTree: "M" },
@@ -118,6 +117,8 @@ async function loadApp(data: GitRepositorySnapshot = snapshot, config = { defaul
   loadRepository.mockResolvedValue(data);
   loadCommitDetails.mockResolvedValue(defaultDetails);
   loadCommitFileDiff.mockResolvedValue(sampleDiff);
+  loadWorkingFileDiff.mockResolvedValue(sampleDiff);
+  loadWorkingState.mockResolvedValue({ status: data.status, head: data.head, currentBranch: data.currentBranch });
   suggestDirectories.mockResolvedValue([]);
 
   render(<App />);
@@ -138,9 +139,8 @@ function resetMocks() {
     compareBranches,
     loadBranchFileDiff,
     suggestDirectories,
-    stageFiles,
-    unstageFiles,
-    commitStaged,
+    loadWorkingState,
+    applySavePlan,
     switchBranch,
     createBranch,
     loadIdentity,
@@ -192,6 +192,68 @@ describe("App navigation and inspector", () => {
     expect(document.querySelectorAll(".map-row.is-match")).toHaveLength(1);
   });
 
+  it("reveals the first result, then steps in both directions from the selected row", async () => {
+    await loadApp();
+    const search = screen.getByLabelText("Search save points");
+    fireEvent.change(search, { target: { value: "Demo" } });
+    expect(screen.getByText("Match 1 of 2")).toBeVisible();
+    expect(inspector()).toHaveTextContent("Older feature work");
+    expect(document.querySelector(".map-row.is-selected")).toHaveTextContent("Older feature work");
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(screen.getByText("Match 2 of 2")).toBeVisible();
+    expect(inspector()).toHaveTextContent("Tip of main");
+    fireEvent.keyDown(search, { key: "Enter", shiftKey: true });
+    expect(screen.getByText("Match 1 of 2")).toBeVisible();
+    expect(inspector()).toHaveTextContent("Older feature work");
+  });
+
+  it("offers a scoped search for older history and opens the first newly loaded match", async () => {
+    await loadApp({ ...snapshot, truncated: true });
+    loadRepository.mockResolvedValueOnce({
+      ...snapshot,
+      commits: [...snapshot.commits, { ...snapshot.commits[1], hash: "fff4444", subject: "Old observatory", refs: [] }]
+    });
+    expect(document.querySelector(".map-scroll")?.firstElementChild).toHaveClass("map-more");
+    fireEvent.change(screen.getByLabelText("Search save points"), { target: { value: "observatory" } });
+    expect(screen.getByText("No matches in 2 loaded save points")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Search older history" }));
+    expect(await screen.findByText("Match 1 of 1")).toBeVisible();
+    expect(inspector()).toHaveTextContent("Old observatory");
+    expect(loadRepository).toHaveBeenLastCalledWith("/repo", 600);
+    expect(screen.queryByText("Search older history")).not.toBeInTheDocument();
+  });
+
+  it("keeps the current line first and distinct from a preview on another line", async () => {
+    await loadApp();
+    const branches = within(screen.getByRole("tabpanel")).getAllByRole("listitem");
+    expect(branches[0]).toHaveTextContent("main");
+    fireEvent.click(screen.getByRole("button", { name: "feature/older" }));
+    expect(document.querySelector(".map-row.is-head")).not.toHaveClass("is-dim");
+    expect(inspector()).toHaveTextContent("Viewing feature/older");
+    expect(screen.getAllByRole("button", { name: /^Switch to / })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Find me" }));
+    expect(document.querySelector(".map-row.is-head")).toHaveClass("is-selected");
+    expect(inspector()).toHaveTextContent("Tip of main");
+    expect(screen.queryByRole("button", { name: /^Switch to / })).not.toBeInTheDocument();
+  });
+
+  it("keeps the current project and note open after a failed folder switch", async () => {
+    await loadApp(dirtySnapshot);
+    fireEvent.click(screen.getByRole("button", { name: "Review edits" }));
+    fireEvent.change(screen.getByLabelText("What did you change?"), { target: { value: "Continue here" } });
+    loadRepository.mockRejectedValueOnce(new Error("This folder has no Git history."));
+    fireEvent.click(screen.getByTitle("Open a different project"));
+    const dialog = screen.getByRole("dialog", { name: "Open a different project" });
+    fireEvent.change(within(dialog).getByLabelText("Project folder"), { target: { value: "/not-a-project" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open project" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("no Git history");
+    expect(within(dialog).getByRole("button", { name: /Browse/ })).toBeEnabled();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("What did you change?")).toHaveValue("Continue here");
+    expect(window.location.search).toContain("path=%2Frepo");
+  });
+
   it("loads changed files for the selected commit and opens the diff viewer in both layouts", async () => {
     await loadApp();
 
@@ -212,7 +274,7 @@ describe("App navigation and inspector", () => {
     await loadApp();
 
     const situation = screen.getByRole("status", { name: "Where you are" });
-    expect(situation).toHaveTextContent("You are on main, the main line of this project.");
+    expect(situation).toHaveTextContent("You are on main");
     expect(situation).toHaveTextContent("Everything is saved.");
     expect(document.querySelectorAll(".map-row.is-head")).toHaveLength(1);
     expect(within(inspector()).getByText("You are here")).toBeInTheDocument();
@@ -221,7 +283,7 @@ describe("App navigation and inspector", () => {
   it("pairs plain words with git terms and opens the glossary entry for a term", async () => {
     await loadApp();
 
-    expect(within(inspector()).getByText(/Save point/)).toBeInTheDocument();
+    expect(within(inspector()).getByText(/^Save point$/)).toBeInTheDocument();
     fireEvent.click(within(inspector()).getByRole("button", { name: "What does commit mean?" }));
 
     const guide = screen.getByRole("complementary", { name: "Guide" });
@@ -272,7 +334,7 @@ describe("App navigation and inspector", () => {
     expect(within(legend).getByText("Unsaved edits")).toBeInTheDocument();
     expect(document.querySelectorAll(".map-canvas path.track.joining")).toHaveLength(1);
     expect(document.querySelectorAll(".map-canvas path.track:not(.joining)")).toHaveLength(2);
-    expect(screen.getByText("joins two lines")).toBeInTheDocument();
+    expect(document.querySelector(".map-row.is-head .row-tag")).toHaveTextContent("merge");
   });
 });
 
@@ -284,7 +346,7 @@ describe("App actions on unsaved edits", () => {
     await loadApp(dirtySnapshot);
 
     expect(screen.getByRole("status", { name: "Where you are" })).toHaveTextContent(
-      "3 files changed since your last save point, 1 ready to save."
+      "3 files changed · 1 included"
     );
     fireEvent.click(screen.getByRole("button", { name: /Unsaved edits: 3 files changed/ }));
 
@@ -292,43 +354,195 @@ describe("App actions on unsaved edits", () => {
     expect(screen.getByText("Not included yet")).toBeInTheDocument();
     expect(screen.getByText("New files")).toBeInTheDocument();
     for (const name of ["staged.ts", "modified.ts", "newfile.ts"]) {
-      expect(screen.getByText(name)).toBeInTheDocument();
+      expect(within(screen.getByRole("tabpanel")).getByText(name)).toBeInTheDocument();
     }
   });
 
-  it("includes a file right away and reports the git command it ran", async () => {
-    stageFiles.mockResolvedValue({ ok: true, summary: "1 file will be included.", command: "git add -- modified.ts" });
+  it("synchronizes the pending stop, file selection and note across history and tabs", async () => {
+    await loadApp(dirtySnapshot);
+    const pending = screen.getByRole("button", { name: /Unsaved edits: 3 files/ });
+    fireEvent.click(mapRows()[0]);
+    fireEvent.click(pending);
+    expect(pending).toHaveAttribute("aria-current", "true");
+    expect(document.querySelector(".map-row.is-selected:not(.is-pending)")).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Selected save point" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /modified.ts Edited/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Include modified.ts" }));
+    fireEvent.change(screen.getByLabelText("What did you change?"), { target: { value: "My draft" } });
+    fireEvent.click(mapRows()[0]);
+    expect(inspector()).toHaveTextContent("Older feature work");
+    expect(pending).not.toHaveAttribute("aria-current");
+    fireEvent.click(screen.getByRole("tab", { name: "Project" }));
+    fireEvent.click(screen.getByRole("tab", { name: /Edits/ }));
+    expect(screen.getByLabelText("What did you change?")).toHaveValue("My draft");
+    expect(screen.getByRole("button", { name: "Leave out modified.ts" })).toBeVisible();
+    expect(pending).toHaveClass("is-selected");
+    expect(applySavePlan).not.toHaveBeenCalled();
+  });
+
+  it("previews a partly staged file once with two different diffs and preserves the later edits at review", async () => {
+    const partial = { ...snapshot, status: {
+      clean: false, version: "day5", files: [{ path: "Notes.md", index: "M", workingTree: "M" }]
+    } };
+    await loadApp(partial);
+    loadWorkingFileDiff.mockImplementation(async (_repo, _path, scope) => ({
+      patch: `@@ -0,0 +1,1 @@\n+${scope === "staged" ? "Day 4" : "Day 5"}\n`, truncated: false
+    }));
+    fireEvent.click(screen.getByRole("tab", { name: /Edits/ }));
+    expect(within(screen.getByRole("tabpanel")).getAllByText("Notes.md")).toHaveLength(1);
+    expect(await screen.findByText("+Day 4")).toBeVisible();
+    expect(document.querySelector(".edit-preview.included")).toHaveTextContent("+Day 4");
+    expect(document.querySelector(".edit-preview.included")).not.toHaveTextContent("+Day 5");
+    expect(document.querySelector(".edit-preview.excluded")).toHaveTextContent("+Day 5");
+    fireEvent.change(screen.getByLabelText("What did you change?"), { target: { value: "Save day four" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review save" }));
+    const review = await screen.findByRole("complementary", { name: "Review your selection" });
+    expect(review).toHaveTextContent("Earlier edits only");
+    expect(review).toHaveTextContent("Later edits only");
+    expect(review).toHaveTextContent('git commit -m "Save day four"');
+    expect(review).not.toHaveTextContent("git add");
+    fireEvent.click(within(review).getByRole("button", { name: "Back to edits" }));
+    expect(applySavePlan).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText(/Which edits/), { target: { value: "all" } });
+    expect(loadWorkingFileDiff).toHaveBeenLastCalledWith("/repo", "Notes.md", "all");
+    expect(screen.queryByText("Left out")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("What did you change?")).toHaveValue("Save day four");
+  });
+
+  it("keeps practice separate from an open project and resumes without losing the real draft", async () => {
+    await loadApp(dirtySnapshot);
+    fireEvent.click(screen.getByRole("button", { name: "Review edits" }));
+    fireEvent.change(screen.getByLabelText("What did you change?"), { target: { value: "Real draft" } });
+    const learn = screen.getByRole("button", { name: "Learn Git" });
+    fireEvent.click(learn);
+    const demo = screen.getByRole("dialog", { name: "Interactive Git demo" });
+    fireEvent.click(within(demo).getByRole("button", { name: /Try a branch/ }));
+    fireEvent.click(within(demo).getByRole("button", { name: "Create & switch to drinks" }));
+    fireEvent.click(within(demo).getByRole("button", { name: "Add & save lemonade" }));
+    fireEvent.keyDown(demo, { key: "Escape" });
+    expect(screen.getByLabelText("What did you change?")).toHaveValue("Real draft");
+    fireEvent.click(learn);
+    expect(screen.getByText("Check the original")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Exit demo" }));
+    expect(createBranch).not.toHaveBeenCalled();
+    expect(switchBranch).not.toHaveBeenCalled();
+    expect(applySavePlan).not.toHaveBeenCalled();
+    expect(saveIdentity).not.toHaveBeenCalled();
+  });
+
+  it("leaves the confirmation when a file is selected, without losing the note", async () => {
+    await loadApp(dirtySnapshot);
+    fireEvent.click(screen.getByRole("button", { name: "Review edits" }));
+    fireEvent.change(screen.getByLabelText("What did you change?"), { target: { value: "My draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review save" }));
+    expect(await screen.findByRole("button", { name: "Save now" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "modified.ts Edited" }));
+    expect(screen.getByRole("button", { name: "Include modified.ts" })).toBeVisible();
+    expect(screen.getByLabelText("What did you change?")).toHaveValue("My draft");
+    expect(screen.queryByRole("button", { name: "Save now" })).not.toBeInTheDocument();
+    expect(applySavePlan).not.toHaveBeenCalled();
+  });
+
+  it("keeps shortcuts inside a diff and restores focus without applying a file choice", async () => {
+    await loadApp(dirtySnapshot);
+    fireEvent.click(screen.getByRole("button", { name: "Review edits" }));
+    const trigger = screen.getByRole("button", { name: /View full diff/ });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    fireEvent.keyDown(document.activeElement!, { key: "k" });
+    fireEvent.keyDown(document.activeElement!, { key: "d" });
+    expect(document.querySelector(".map-panel")).toHaveClass("density-roomy");
+    expect(document.querySelector(".is-pending")).toHaveAttribute("aria-current", "true");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trigger).toHaveFocus();
+    expect(applySavePlan).not.toHaveBeenCalled();
+  });
+
+  it("checks external edits on focus and invalidates the review when the files change", async () => {
+    await loadApp();
+    loadWorkingState.mockResolvedValue({ ...dirtySnapshot });
+    fireEvent.focus(window);
+    fireEvent.click(await screen.findByRole("button", { name: "Review edits" }));
+    fireEvent.change(screen.getByLabelText("What did you change?"), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review save" }));
+    expect(await screen.findByRole("button", { name: "Save now" })).toBeEnabled();
+    loadWorkingState.mockResolvedValue({ ...dirtySnapshot, status: { ...dirtySnapshot.status, version: "new" } });
+    fireEvent.focus(window);
+    expect(await screen.findByRole("alert")).toHaveTextContent("changed during review");
+    expect(screen.queryByRole("button", { name: "Save now" })).toBeNull();
+    expect(screen.getByLabelText("What did you change?")).toHaveValue("Fix it");
+    expect(applySavePlan).not.toHaveBeenCalled();
+  });
+
+  it("opens first-save guidance with an expandable folder of individual files", async () => {
+    await loadApp({ ...snapshot, commits: [], head: "", status: {
+      clean: false, version: "new", files: ["photos/a", "photos/b", "photos/c"].map((path) => ({ path, index: "?", workingTree: "?" }))
+    } });
+    expect(screen.getByRole("tab", { name: /Edits/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Choose the files for your first save.")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Map legend" })).not.toBeInTheDocument();
+    const folder = screen.getByRole("button", { name: /photos.*3/ });
+    expect(folder).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(folder);
+    expect(screen.queryByRole("button", { name: "photos/b New" })).not.toBeInTheDocument();
+    fireEvent.click(folder);
+    fireEvent.click(screen.getByRole("button", { name: "photos/b New" }));
+    fireEvent.click(screen.getByRole("button", { name: "Include photos/b" }));
+    expect(screen.getByText("1 of 3 included")).toBeInTheDocument();
+    expect(applySavePlan).not.toHaveBeenCalled();
+  });
+
+  it("keeps inclusion local until confirming the exact selection command", async () => {
+    applySavePlan.mockResolvedValue({ ok: true, summary: "Updated your selection.", command: "git add -- modified.ts" });
     await loadApp(dirtySnapshot);
     fireEvent.click(screen.getByRole("tab", { name: /Edits/ }));
-
-    fireEvent.click(screen.getByRole("button", { name: "Include modified.ts in the next save point" }));
-
-    await waitFor(() => expect(stageFiles).toHaveBeenCalledWith("/repo", ["modified.ts"]));
-    expect(await screen.findByText("git add -- modified.ts")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /modified\.ts Edited/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Include modified.ts" }));
+    expect(applySavePlan).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Review selection only" }));
+    const review = await screen.findByRole("complementary", { name: "Review your selection" });
+    expect(within(review).getByText("git add -- modified.ts")).toBeInTheDocument();
+    expect(within(review).getByRole("heading", { name: /Update the selection/ })).toHaveFocus();
+    expect(applySavePlan).not.toHaveBeenCalled();
+    fireEvent.click(within(review).getByRole("button", { name: "Apply selection" }));
+    await waitFor(() => expect(applySavePlan).toHaveBeenCalledWith("/repo", {
+      version: "edits", include: ["modified.ts"], leaveOut: [], message: undefined
+    }));
+    expect(await screen.findByText(/Updated your selection/)).toBeInTheDocument();
   });
 
   it("asks before saving a save point and only commits after confirmation", async () => {
-    commitStaged.mockResolvedValue({ ok: true, summary: "Saved.", command: 'git commit -m "Fix it"', hash: "aaa1111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" });
+    applySavePlan.mockResolvedValue({ ok: true, summary: "Saved.", command: 'git commit -m "Fix it"', hash: "aaa1111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" });
     await loadApp(dirtySnapshot);
     fireEvent.click(screen.getByRole("tab", { name: /Edits/ }));
 
-    const saveButton = screen.getByRole("button", { name: "Save 1 file…" });
+    const saveButton = screen.getByRole("button", { name: "Review save" });
     expect(saveButton).toBeDisabled();
     fireEvent.change(screen.getByLabelText("What did you change?"), { target: { value: "Fix it" } });
     fireEvent.click(saveButton);
 
-    const confirm = screen.getByRole("group", { name: "Save 1 file to main?" });
+    const confirm = await screen.findByRole("complementary", { name: "Review your selection" });
+    expect(within(confirm).getByRole("heading", { name: "Save 1 file to main?" })).toHaveFocus();
+    expect(loadWorkingState).toHaveBeenCalledWith("/repo");
     expect(within(confirm).getByText('git commit -m "Fix it"')).toBeInTheDocument();
-    expect(commitStaged).not.toHaveBeenCalled();
+    expect(applySavePlan).not.toHaveBeenCalled();
 
     fireEvent.click(within(confirm).getByRole("button", { name: "Save now" }));
-    await waitFor(() => expect(commitStaged).toHaveBeenCalledWith("/repo", "Fix it"));
+    await waitFor(() => expect(applySavePlan).toHaveBeenCalledWith("/repo", {
+      version: "edits", include: [], leaveOut: [], message: "Fix it"
+    }));
   });
 
   it("explains a refused switch in place instead of failing silently", async () => {
     switchBranch.mockRejectedValue(new Error("You have unsaved changes that would be lost."));
     await loadApp(dirtySnapshot);
 
+    expect(screen.queryByRole("button", { name: "Switch to feature" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "feature" }));
+    expect(inspector()).toHaveTextContent("You’re still on main");
     fireEvent.click(screen.getByRole("button", { name: "Switch to feature" }));
     const confirm = screen.getByRole("group", { name: "Switch to feature?" });
     expect(switchBranch).not.toHaveBeenCalled();
@@ -355,7 +569,7 @@ describe("App actions on unsaved edits", () => {
     fireEvent.change(screen.getByLabelText("What did you change?"), { target: { value: "Fix it" } });
 
     expect(await screen.findByText("Git needs your name and email before it can save.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Save/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review save" })).toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: "Add my name" }));
     const settings = await screen.findByRole("complementary", { name: "Settings" });
@@ -369,7 +583,7 @@ describe("App actions on unsaved edits", () => {
     );
     expect(await within(settings).findByText(/signed Grace Hopper/)).toBeInTheDocument();
     expect(await screen.findByText("Grace Hopper", { selector: ".signed-as strong" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Save 1 file/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Review save" })).toBeEnabled();
   });
 
   it("shows a long save point note as readable text that unfolds, not a cramped scroll box", async () => {
@@ -399,6 +613,22 @@ describe("App actions on unsaved edits", () => {
 describe("App welcome screen", () => {
   beforeEach(resetMocks);
   afterEach(cleanup);
+
+  it("starts practice without opening a repository and returns to the Guide in read-only mode", async () => {
+    loadConfig.mockResolvedValue({ defaultRepoPath: null, readOnly: true });
+    suggestDirectories.mockResolvedValue([]);
+    render(<App />);
+    await screen.findByText(/Read-only mode is on/);
+    fireEvent.click(screen.getByRole("button", { name: "Try the demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start tracking the folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Exit demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Guide" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try the interactive demo" }));
+    expect(screen.getByRole("heading", { name: "Sign your work" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Exit demo" }));
+    expect(screen.getByRole("dialog", { name: "Guide" })).toBeVisible();
+    expect(loadRepository).not.toHaveBeenCalled();
+  });
 
   it("offers the folder field and the project the server was started in", async () => {
     loadConfig.mockResolvedValue({ defaultRepoPath: "/workspace/demo", readOnly: false });

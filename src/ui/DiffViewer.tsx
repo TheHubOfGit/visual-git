@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { Modal } from "./Modal";
+import { useMemo, useState } from "react";
 import { Check, Columns2, Copy, FileDiff, List, Loader2, X } from "lucide-react";
 import type { GitChangeStatus, GitFileDiff } from "../lib/types";
 
@@ -160,21 +161,15 @@ const STATUS_DESCRIPTIONS: Record<GitChangeStatus, string> = {
   X: "Changed"
 };
 
+/** A short excerpt for the inspector. The full viewer uses the same parser. */
+export function changeExcerpt(diff: GitFileDiff) {
+  return parseUnifiedDiff(diff.patch).filter((line) => line.kind === "add" || line.kind === "del");
+}
+
 export function DiffViewer({ target, diff, loading, error, onClose }: DiffViewerProps) {
   const [copied, setCopied] = useState(false);
   const [viewMode, setViewMode] = useState<"unified" | "split">("unified");
   const [showRawMeta, setShowRawMeta] = useState(false);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
 
   const lines = useMemo(() => (diff ? parseUnifiedDiff(diff.patch) : []), [diff]);
   const visibleUnifiedLines = useMemo(
@@ -194,14 +189,8 @@ export function DiffViewer({ target, diff, loading, error, onClose }: DiffViewer
   }
 
   return (
-    <div
-      className="diff-modal-backdrop"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-      role="presentation"
-    >
-      <div className="diff-modal" role="dialog" aria-modal="true" aria-label={`What changed in ${target.filePath}`}>
+    <Modal className="diff-modal-backdrop" onClose={onClose} label={`What changed in ${target.filePath}`}>
+      <div className="diff-modal">
         <div className="diff-modal-header">
           <div className="diff-modal-title-group">
             <FileDiff size={16} className="diff-title-icon" />
@@ -268,9 +257,9 @@ export function DiffViewer({ target, diff, loading, error, onClose }: DiffViewer
               className={`btn small ${showRawMeta ? "active" : ""}`}
               onClick={() => setShowRawMeta((prev) => !prev)}
               aria-pressed={showRawMeta}
-              title="Toggle raw git patch headers"
+              title="Toggle raw Git patch headers"
             >
-              <span>Show git headers</span>
+              <span>{showRawMeta ? "Hide Git headers" : "Show Git headers"}</span>
             </button>
 
             <button
@@ -289,6 +278,7 @@ export function DiffViewer({ target, diff, loading, error, onClose }: DiffViewer
               onClick={onClose}
               title="Close diff (Esc)"
               aria-label="Close diff"
+              data-initial-focus
             >
               <X size={16} />
             </button>
@@ -316,9 +306,11 @@ export function DiffViewer({ target, diff, loading, error, onClose }: DiffViewer
             <div className="diff-state-box error">
               <span>{error}</span>
             </div>
-          ) : lines.length === 0 ? (
+          ) : !showRawMeta && visibleUnifiedLines.length === 0 ? (
             <div className="diff-state-box">
-              <span>No text changed here. The file may be empty, or only its permissions changed.</span>
+              <span>{/binary file/i.test(diff?.patch ?? "") ? "This file contains binary data. There is no text preview."
+                : /rename from /.test(diff?.patch ?? "") ? "The file was renamed. Its contents stayed the same."
+                : "No text changed here. The file may be empty, or only its permissions changed."}</span>
             </div>
           ) : (
             <>
@@ -383,6 +375,6 @@ export function DiffViewer({ target, diff, loading, error, onClose }: DiffViewer
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

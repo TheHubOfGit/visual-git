@@ -59,14 +59,6 @@ export function SettingsPanel({ repoPath, projectName, readOnly, theme, onTheme,
     };
   }, [repoPath]);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const trimmedName = name.trim();
   const trimmedEmail = email.trim();
   const emailLooksRight = /^[^\s@<>]+@[^\s@<>]+$/.test(trimmedEmail);
@@ -125,6 +117,29 @@ export function SettingsPanel({ repoPath, projectName, readOnly, theme, onTheme,
       </header>
 
       <div className="guide-scroll">
+        <section aria-labelledby="look-heading">
+          <h3 id="look-heading">Look</h3>
+          <p>Three ways to draw the same map. Pick whichever is easiest for you to read.</p>
+          <div className="settings-themes" role="radiogroup" aria-label="Look">
+            {THEMES.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={theme === option.id}
+                className={`settings-theme ${theme === option.id ? "active" : ""}`}
+                onClick={() => onTheme(option.id)}
+              >
+                <i className={`theme-swatch swatch-${option.id}`} aria-hidden="true" />
+                <span>
+                  <strong>{option.name}</strong>
+                  <span className="settings-radio-hint">{option.hint}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+
         <section aria-labelledby="identity-heading">
           <h3 id="identity-heading">Your name on save points</h3>
           <p>
@@ -271,29 +286,6 @@ export function SettingsPanel({ repoPath, projectName, readOnly, theme, onTheme,
               )}
             </form>
           )}
-        </section>
-
-        <section aria-labelledby="look-heading">
-          <h3 id="look-heading">Look</h3>
-          <p>Three ways to draw the same map. Pick whichever is easiest for you to read.</p>
-          <div className="settings-themes" role="radiogroup" aria-label="Look">
-            {THEMES.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={theme === option.id}
-                className={`settings-theme ${theme === option.id ? "active" : ""}`}
-                onClick={() => onTheme(option.id)}
-              >
-                <i className={`theme-swatch swatch-${option.id}`} aria-hidden="true" />
-                <span>
-                  <strong>{option.name}</strong>
-                  <span className="settings-radio-hint">{option.hint}</span>
-                </span>
-              </button>
-            ))}
-          </div>
         </section>
       </div>
     </aside>

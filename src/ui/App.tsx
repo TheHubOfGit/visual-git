@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, BookOpen, Check, Settings, ChevronDown, ChevronUp, Folder, Search, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, ChevronUp, Folder, GitBranch, GraduationCap, RefreshCw, Search, Settings, X } from "lucide-react";
+import { Demo } from "./demo/Demo";
 import {
-  commitStaged,
+  applySavePlan,
   compareBranches,
   createBranch,
   loadBranchFileDiff,
@@ -9,44 +10,55 @@ import {
   loadCommitFileDiff,
   loadConfig,
   loadIdentity,
-  loadRepository,
   loadWorkingFileDiff,
-  stageFiles,
-  switchBranch,
-  unstageFiles
+  switchBranch
 } from "../api";
 import { compactMetrics, layoutCommitDiagram, roomyMetrics } from "../lib/diagramLayout";
 import { plural, type TermKey } from "../lib/glossary";
 import { resolveRefs } from "../lib/refs";
 import type {
   CommitIdentity,
-  GitActionResult,
   GitBranchComparison,
   GitChangedFile,
   GitCommitDetails,
   GitFileDiff,
-  GitRepositorySnapshot
+  GitRepositorySnapshot,
+  WorkingDiffScope
 } from "../lib/types";
 import { DiffViewer, type DiffModalTarget } from "./DiffViewer";
+import { ChangesPanel, EditInspector, useEditDraft } from "./Edits";
+import { Modal } from "./Modal";
+import { useProject } from "./useProject";
 import { GuidePanel } from "./GuidePanel";
 import { SettingsPanel } from "./SettingsPanel";
 import { OpenProject } from "./OpenProject";
-import { BranchesPanel, ChangesPanel, ComparePanel, Inspector, ProjectPanel, type ActionApi } from "./panels";
+import { BranchesPanel, ComparePanel, Inspector, ProjectPanel, type ActionApi } from "./panels";
 import { RailMap, type CompareHighlight, type MapDensity } from "./RailMap";
 import { GuideContext, Term } from "./Term";
-import { THEMES, useTheme } from "./useTheme";
-
-const INITIAL_MAX_COUNT = 300;
-const LOAD_MORE_STEP = 300;
+import { useTheme } from "./useTheme";
 
 type TabId = "lines" | "changes" | "compare" | "project";
+type View = "history" | "sections" | "details";
 
-const TABS: Array<{ id: TabId; label: string; sub: string }> = [
-  { id: "lines", label: "Lines", sub: "branches" },
-  { id: "changes", label: "Edits", sub: "changes" },
-  { id: "compare", label: "Compare", sub: "diff" },
-  { id: "project", label: "Project", sub: "repository" }
+const TABS: Array<{ id: TabId; label: string }> = [
+  { id: "lines", label: "Lines" },
+  { id: "changes", label: "Edits" },
+  { id: "compare", label: "Compare" },
+  { id: "project", label: "Project" }
 ];
+
+function useNarrowLayout() {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(max-width: 960px)");
+    const update = () => setNarrow(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  return narrow;
+}
 
 function readUrlParams(): { path: string | null; commit: string | null } {
   if (typeof window === "undefined") return { path: null, commit: null };
@@ -92,26 +104,28 @@ export function App() {
 
   const initialUrl = useMemo(() => readUrlParams(), []);
   const pendingUrlCommitRef = useRef<string | null>(initialUrl.commit);
-  const lastHeadRef = useRef<string | null>(null);
+  const narrow = useNarrowLayout();
+  const [view, setView] = useState<View>("history");
+  const [backView, setBackView] = useState<"history" | "sections">("history");
+  const [inspectingEdits, setInspectingEdits] = useState(false);
+  const [editVisit, setEditVisit] = useState(0);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const lastTrigger = useRef<HTMLElement | null>(null);
 
   const [defaultRepoPath, setDefaultRepoPath] = useState<string | null>(null);
   const [readOnly, setReadOnly] = useState(false);
   const [repoPath, setRepoPath] = useState(() => initialUrl.path ?? "");
-  const [snapshot, setSnapshot] = useState<GitRepositorySnapshot | null>(null);
-  const [maxCount, setMaxCount] = useState(INITIAL_MAX_COUNT);
   const [selectedHash, setSelectedHash] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [matchCursor, setMatchCursor] = useState(0);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [liveConnected, setLiveConnected] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("lines");
   const [tracedLane, setTracedLane] = useState<string | null>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [guide, setGuide] = useState<{ open: boolean; term: TermKey | null }>({ open: false, term: null });
-  const [notice, setNotice] = useState<GitActionResult | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [demoOpen, setDemoOpen] = useState(false);
+  function openDemo() {
+    setDemoOpen(true);
+  }
   const [identity, setIdentity] = useState<CommitIdentity | null>(null);
 
   const [density, setDensity] = useState<MapDensity>(() =>
@@ -154,6 +168,42 @@ export function App() {
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const closeGuide = useCallback(() => setGuide({ open: false, term: null }), []);
 
+  const [compareBase, setCompareBase] = useState("");
+  const [compareHead, setCompareHead] = useState("");
+  const [comparison, setComparison] = useState<GitBranchComparison | null>(null);
+
+  const handleLoaded = useCallback((data: GitRepositorySnapshot, opening: boolean, moved: boolean, selectAfter?: string) => {
+    const requested = selectAfter ?? pendingUrlCommitRef.current;
+    pendingUrlCommitRef.current = null;
+    setSelectedHash((prev) => {
+      const wanted = requested ? data.commits.find((c) => c.hash === requested || c.shortHash === requested) : undefined;
+      if (wanted) return wanted.hash;
+      if (!opening && !moved && prev && data.commits.some((c) => c.hash === prev)) return prev;
+      return null;
+    });
+    if (opening) {
+      setRepoPath(data.path);
+      addToRecent(data.path);
+      setSwitcherOpen(false);
+      setComparison(null);
+      setCompareBase("");
+      setCompareHead("");
+      setActiveTab(data.head ? "lines" : "changes");
+    }
+    if (opening || moved || selectAfter) {
+      if (selectAfter && data.status.clean) setActiveTab("lines");
+      setInspectingEdits(!data.head);
+      setTracedLane(null);
+      setQuery("");
+      setBackView("history");
+      setView(!data.head ? "sections" : requested ? "details" : "history");
+    }
+  }, [addToRecent]);
+
+  const { snapshot, openRepository, openError, clearOpenError, checking, lastChecked, refresh, checkStatus,
+    loading, loadingMore, liveConnected, runAction, loadMore, canLoadMore, error, notice, dismissNotice } = useProject(handleLoaded);
+  const edits = useEditDraft(snapshot);
+
   /* ---- Derived repository state ---- */
 
   const headHash = useMemo(() => {
@@ -164,7 +214,7 @@ export function App() {
       commit.refs.some((ref) => ref.kind === "head" || (ref.kind === "local" && ref.isCurrent))
     );
     return (byHash ?? byRef)?.hash ?? null;
-  }, [snapshot]);
+  }, [snapshot?.head, snapshot?.commits]);
 
   const dirtyCount = snapshot && !snapshot.status.clean ? snapshot.status.files.length : 0;
 
@@ -175,7 +225,7 @@ export function App() {
       metrics: density === "compact" ? compactMetrics : roomyMetrics,
       pendingAfter: dirtyCount > 0 ? headHash : null
     });
-  }, [snapshot, density, dirtyCount, headHash]);
+  }, [snapshot?.commits, snapshot?.defaultBranch, density, dirtyCount, headHash]);
 
   const selectedCommit = useMemo(() => {
     if (!diagram) return null;
@@ -187,11 +237,65 @@ export function App() {
     );
   }, [diagram, selectedHash, headHash]);
 
-  const refs = useMemo(() => (snapshot ? resolveRefs(snapshot) : null), [snapshot]);
+  const refs = useMemo(() => (snapshot ? resolveRefs(snapshot) : null), [snapshot?.commits, snapshot?.currentBranch]);
+  const viewing = tracedLane && refs?.refToHash.get(tracedLane) === selectedCommit?.hash ? tracedLane : null;
 
   useEffect(() => {
-    if (tracedLane && diagram && !diagram.lanes.some((lane) => lane.name === tracedLane)) setTracedLane(null);
-  }, [diagram, tracedLane]);
+    if (tracedLane && !refs?.refToHash.has(tracedLane)) setTracedLane(null);
+  }, [refs, tracedLane]);
+
+  function showDetails(from: "history" | "sections") {
+    if (document.activeElement instanceof HTMLElement) lastTrigger.current = document.activeElement;
+    setBackView(from);
+    setView("details");
+    if (narrow) requestAnimationFrame(() => backButton.current?.focus());
+  }
+
+  function goBack() {
+    setView(backView);
+    requestAnimationFrame(() => {
+      const trigger = lastTrigger.current;
+      if (trigger?.getClientRects().length) trigger.focus({ preventScroll: true });
+      else document.querySelector<HTMLElement>(".tabs .active")?.focus();
+    });
+  }
+
+  function selectCommit(hash: string) {
+    setInspectingEdits(false);
+    setSelectedHash(hash);
+  }
+
+  function jumpFromPanel(hash: string) {
+    setTracedLane(null);
+    setQuery("");
+    selectCommit(hash);
+    showDetails("sections");
+  }
+
+  function openEdits(details = false) {
+    // Opening a file ends any previous confirmation, while keeping the draft.
+    setEditVisit((visit) => visit + 1);
+    setTracedLane(null);
+    setQuery("");
+    setActiveTab("changes");
+    setInspectingEdits(true);
+    if (details) showDetails("sections");
+    else setView("sections");
+  }
+
+  function selectTab(id: TabId | "history") {
+    if (id === "history") {
+      setView("history");
+    } else if (id === "changes") {
+      openEdits();
+    } else {
+      setActiveTab(id);
+      setView("sections");
+      if (snapshot?.head) setInspectingEdits(false);
+      if (id !== "lines") setTracedLane(null);
+      if (id === "compare") setQuery("");
+    }
+  }
 
   /* ---- Search ---- */
 
@@ -211,17 +315,20 @@ export function App() {
     [matchedNodes, query]
   );
 
-  useEffect(() => setMatchCursor(0), [query]);
+  const matchCursor = inspectingEdits ? -1 : matchedNodes.findIndex((node) => node.hash === selectedCommit?.hash);
+  const firstMatch = matchedNodes[0]?.hash;
+  useEffect(() => {
+    if (!firstMatch) return;
+    setTracedLane(null);
+    selectCommit(firstMatch);
+  }, [query, firstMatch]);
 
-  const stepMatch = useCallback(
-    (delta: number) => {
-      if (matchedNodes.length === 0) return;
-      const next = (matchCursor + delta + matchedNodes.length) % matchedNodes.length;
-      setMatchCursor(next);
-      setSelectedHash(matchedNodes[next].hash);
-    },
-    [matchedNodes, matchCursor]
-  );
+  function stepMatch(delta: number) {
+    if (!matchedNodes.length) return;
+    const start = matchCursor === -1 && delta === -1 ? 0 : matchCursor;
+    const next = (start + delta + matchedNodes.length) % matchedNodes.length;
+    selectCommit(matchedNodes[next].hash);
+  }
 
   /* ---- Selected commit details ---- */
 
@@ -236,10 +343,11 @@ export function App() {
       return;
     }
     const controller = new AbortController();
+    setCommitDetails(null);
     setCommitDetailsLoading(true);
     setCommitDetailsError("");
     loadCommitDetails(snapshot.path, selectedCommit.hash, controller.signal)
-      .then((details) => setCommitDetails(details))
+      .then((details) => { if (!controller.signal.aborted) setCommitDetails(details); })
       .catch((err) => {
         if (controller.signal.aborted) return;
         setCommitDetails(null);
@@ -254,9 +362,6 @@ export function App() {
   /* ---- Compare ---- */
 
   const branchOptions = useMemo(() => (refs ? [...refs.local, ...refs.remote] : []), [refs]);
-  const [compareBase, setCompareBase] = useState("");
-  const [compareHead, setCompareHead] = useState("");
-  const [comparison, setComparison] = useState<GitBranchComparison | null>(null);
   const [compareLoading, setCompareLoading] = useState(false);
   const [compareError, setCompareError] = useState("");
   const [highlightComparison, setHighlightComparison] = useState(true);
@@ -279,6 +384,7 @@ export function App() {
   useEffect(() => {
     if (activeTab !== "compare" || !snapshot || !compareBase || !compareHead) return;
     let cancelled = false;
+    setComparison(null);
     setCompareLoading(true);
     setCompareError("");
     compareBranches(snapshot.path, compareBase, compareHead)
@@ -296,7 +402,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, snapshot?.path, snapshot?.head, compareBase, compareHead]);
+  }, [activeTab, snapshot?.path, refs?.refToHash.get(compareBase), refs?.refToHash.get(compareHead), compareBase, compareHead]);
 
   const compareHighlight: CompareHighlight | null = useMemo(() => {
     if (activeTab !== "compare" || !highlightComparison || !comparison) return null;
@@ -320,7 +426,7 @@ export function App() {
     setDiffError("");
     setDiffLoading(true);
     fetcher(controller.signal)
-      .then((result) => setDiffData(result))
+      .then((result) => { if (!controller.signal.aborted) setDiffData(result); })
       .catch((err) => {
         if (!controller.signal.aborted) setDiffError(err instanceof Error ? err.message : "Could not load the changes.");
       })
@@ -337,65 +443,6 @@ export function App() {
   }, []);
 
   /* ---- Loading ---- */
-
-  const openRepository = useCallback(
-    async (targetPath: string, nextMaxCount = INITIAL_MAX_COUNT, preserve = false, selectAfter?: string) => {
-      const trimmed = targetPath.trim();
-      if (!trimmed) return;
-      if (!preserve) setLoading(true);
-      setError("");
-      try {
-        const data = await loadRepository(trimmed, nextMaxCount);
-        setSnapshot(data);
-        setMaxCount(nextMaxCount);
-        setRepoPath(data.path);
-        addToRecent(data.path);
-        setSwitcherOpen(false);
-
-        const requested = selectAfter ?? pendingUrlCommitRef.current;
-        pendingUrlCommitRef.current = null;
-        // When "you are here" moves (a save, a switch, or something done in a terminal), follow it.
-        const headMoved = lastHeadRef.current !== null && lastHeadRef.current !== `${data.path}@${data.head}`;
-        lastHeadRef.current = `${data.path}@${data.head}`;
-        setSelectedHash((prev) => {
-          const wanted = requested ? data.commits.find((c) => c.hash === requested || c.shortHash === requested) : undefined;
-          if (wanted) return wanted.hash;
-          if (preserve && !headMoved && prev && data.commits.some((c) => c.hash === prev)) return prev;
-          return null;
-        });
-        if (!preserve) {
-          setComparison(null);
-          setTracedLane(null);
-          setNotice(null);
-          setQuery("");
-        }
-      } catch (loadError) {
-        if (!preserve) {
-          setSnapshot(null);
-          setSelectedHash(null);
-        }
-        setError(loadError instanceof Error ? loadError.message : "Could not open that folder.");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [addToRecent]
-  );
-
-  async function handleLoadMore() {
-    if (!snapshot || loadingMore) return;
-    const nextLimit = maxCount + LOAD_MORE_STEP;
-    setLoadingMore(true);
-    try {
-      const data = await loadRepository(snapshot.path, nextLimit);
-      setSnapshot(data);
-      setMaxCount(nextLimit);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load older save points.");
-    } finally {
-      setLoadingMore(false);
-    }
-  }
 
   useEffect(() => {
     let active = true;
@@ -416,24 +463,8 @@ export function App() {
   }, [initialUrl.path, openRepository]);
 
   useEffect(() => {
-    syncUrlParams(snapshot?.path ?? null, selectedCommit?.hash ?? null);
-  }, [snapshot?.path, selectedCommit?.hash]);
-
-  // Redraw by itself when .git changes on disk.
-  useEffect(() => {
-    if (!snapshot || typeof EventSource === "undefined") {
-      setLiveConnected(false);
-      return;
-    }
-    const source = new EventSource(`/api/watch?path=${encodeURIComponent(snapshot.path)}`);
-    source.addEventListener("open", () => setLiveConnected(true));
-    source.addEventListener("changed", () => void openRepository(snapshot.path, maxCount, true));
-    source.addEventListener("error", () => setLiveConnected(false));
-    return () => {
-      setLiveConnected(false);
-      source.close();
-    };
-  }, [snapshot?.path, maxCount, openRepository]);
+    if (snapshot) syncUrlParams(snapshot.path, inspectingEdits ? null : selectedCommit?.hash ?? null);
+  }, [snapshot?.path, selectedCommit?.hash, inspectingEdits]);
 
   /* ---- Actions that change the repository ---- */
 
@@ -453,63 +484,65 @@ export function App() {
 
   const api: ActionApi = useMemo(
     () => ({
-      stage: (files) => stageFiles(snapshotPath, files),
-      unstage: (files) => unstageFiles(snapshotPath, files),
-      commit: (message) => commitStaged(snapshotPath, message),
       switchTo: (branch) => switchBranch(snapshotPath, branch),
       createBranch: (name, startPoint) => createBranch(snapshotPath, name, startPoint)
     }),
     [snapshotPath]
   );
 
-  const runAction = useCallback(
-    async (run: () => Promise<GitActionResult>) => {
-      const result = await run();
-      setNotice(result);
-      if (snapshotPath) await openRepository(snapshotPath, maxCount, true, result.hash);
-    },
-    [snapshotPath, maxCount, openRepository]
-  );
-
   /* ---- Keyboard ---- */
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-
   useEffect(() => {
-    if (!diagram || diagram.nodes.length === 0) return;
+    if (!diagram) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (diffTarget || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || document.querySelector("dialog[open]")) return;
       const target = event.target as HTMLElement | null;
-      const editable =
-        target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
-      if (event.key === "Escape") {
-        if (query) setQuery("");
-        setSwitcherOpen(false);
+      if (event.key === "Escape" && target === searchInputRef.current) {
+        setQuery("");
         return;
       }
-      if (editable) return;
-
-      const index = diagram.nodes.findIndex((node) => node.hash === selectedCommit?.hash);
-      if (event.key === "/") {
+      if (target?.matches("input, textarea, select, [contenteditable=true]")) return;
+      if (event.key === "Escape") {
+        if (narrow && view === "details") goBack();
+        else if (query) setQuery("");
+        else setTracedLane(null);
+        return;
+      }
+      if (event.key === "/" && diagram.nodes.length) {
         event.preventDefault();
-        searchInputRef.current?.focus();
-      } else if (event.key === "d") {
+        setView("history");
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+        return;
+      }
+      if ((narrow && view !== "history") || (target !== document.body && !target?.closest(".map-scroll"))) return;
+      if (event.key === "d") {
         event.preventDefault();
         handleDensityChange(density === "roomy" ? "compact" : "roomy");
-      } else if (event.key === "j" || event.key === "ArrowDown") {
-        event.preventDefault();
-        setSelectedHash(diagram.nodes[Math.min(diagram.nodes.length - 1, index + 1)].hash);
-      } else if (event.key === "k" || event.key === "ArrowUp") {
-        event.preventDefault();
-        setSelectedHash(diagram.nodes[Math.max(0, index - 1)].hash);
-      } else if (event.key === "p" && selectedCommit && selectedCommit.parents.length > 0) {
-        event.preventDefault();
-        setSelectedHash(selectedCommit.parents[0]);
+        return;
+      }
+      const down = event.key === "j" || event.key === "ArrowDown";
+      const up = event.key === "k" || event.key === "ArrowUp";
+      if (!down && !up && event.key !== "p") return;
+      event.preventDefault();
+      const stops = diagram.nodes.map((node) => ({ hash: node.hash as string | null, y: node.y }));
+      if (diagram.pending) stops.push({ hash: null, y: diagram.pending.y });
+      stops.sort((a, b) => a.y - b.y);
+      const index = stops.findIndex((item) => item.hash === (inspectingEdits ? null : selectedCommit?.hash));
+      const next = event.key === "p" ? (inspectingEdits ? headHash : selectedCommit?.parents[0])
+        : stops[index + (down ? 1 : -1)]?.hash;
+      if (next === undefined) return;
+      if (next === null) {
+        openEdits();
+        setView("history");
+      } else if (diagram.nodes.some((node) => node.hash === next)) selectCommit(next);
+      if (target?.closest(".map-row")) {
+        requestAnimationFrame(() => document.querySelector<HTMLElement>(".map-row[aria-current]")?.focus({ preventScroll: true }));
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [diagram, diffTarget, query, density, handleDensityChange, selectedCommit]);
+  }, [diagram, view, narrow, backView, query, density, handleDensityChange, selectedCommit, inspectingEdits, headHash]);
 
   /* ---- Diff openers ---- */
 
@@ -528,11 +561,9 @@ export function App() {
     );
   };
 
-  const openWorkingFile = (filePath: string) => {
+  const openWorkingFile = (filePath: string, scope: WorkingDiffScope, subtitle: string) => {
     if (!snapshot) return;
-    openDiff({ filePath, subtitle: "Your unsaved edits, compared with the last save point" }, (signal) =>
-      loadWorkingFileDiff(snapshot.path, filePath, signal)
-    );
+    openDiff({ filePath, subtitle }, (signal) => loadWorkingFileDiff(snapshot.path, filePath, scope, signal));
   };
 
   const openCompareFile = (file: GitChangedFile) => {
@@ -549,20 +580,6 @@ export function App() {
       (signal) => loadBranchFileDiff(snapshot.path, comparison.base, comparison.head, file.path, file.oldPath, signal)
     );
   };
-
-  /* ---- Situation summary ---- */
-
-  const situation = useMemo(() => {
-    if (!snapshot) return null;
-    const files = snapshot.status.files;
-    const staged = files.filter((file) => file.index !== " " && file.index !== "?").length;
-    const detached = snapshot.currentBranch === "(detached)";
-    let next = "";
-    if (files.length > 0 && !readOnly) {
-      next = staged > 0 ? "Next: write a short note and save." : "Next: choose which files to include.";
-    }
-    return { detached, staged, total: files.length, next };
-  }, [snapshot, readOnly]);
 
   const recentList = (onPick: (path: string) => void) =>
     recentRepos.length > 0 && (
@@ -585,25 +602,31 @@ export function App() {
       </div>
     );
 
-  const themePicker = (
-    <div className="theme-picker segmented" role="group" aria-label="Look">
-      {THEMES.map((option) => (
-        <button
-          key={option.id}
-          type="button"
-          className={theme === option.id ? "active" : ""}
-          aria-pressed={theme === option.id}
-          title={option.hint}
-          onClick={() => setTheme(option.id)}
-        >
-          <i className={`theme-swatch swatch-${option.id}`} aria-hidden="true" />
-          <span>{option.name}</span>
-        </button>
-      ))}
-    </div>
-  );
+  const loaded = snapshot && diagram && refs;
+  const activeSection = narrow && (view === "history" || (view === "details" && backView === "history")) ? "history" : activeTab;
+  const backLabel = backView === "history" ? "History" : activeTab === "changes"
+    ? "changed files" : TABS.find((tab) => tab.id === activeTab)?.label;
+  const currentTime = lastChecked?.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
 
-  const loaded = snapshot && diagram && refs && situation;
+  function chooseProject(path: string) {
+    setRepoPath(path);
+    void openRepository(path);
+  }
+
+  const folderError = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (openError) folderError.current?.focus();
+  }, [openError]);
+
+  const projectForm = (
+    <>
+      <OpenProject inputId="repo-path" value={repoPath} onChange={(value) => {
+        clearOpenError();
+        setRepoPath(value);
+      }} onOpen={chooseProject} loading={loading} autoFocus />
+      {openError && <p className="inline-error open-error" role="alert" tabIndex={-1} ref={folderError}><AlertCircle size={16} />{openError}</p>}
+    </>
+  );
 
   return (
     <GuideContext.Provider value={openGuide}>
@@ -619,7 +642,12 @@ export function App() {
               type="button"
               className="project-switch"
               aria-expanded={switcherOpen}
-              onClick={() => setSwitcherOpen((prev) => !prev)}
+              aria-haspopup="dialog"
+              onClick={() => {
+                clearOpenError();
+                setRepoPath("");
+                setSwitcherOpen(true);
+              }}
               title="Open a different project"
             >
               <Folder size={15} aria-hidden="true" />
@@ -629,16 +657,19 @@ export function App() {
           )}
 
           <div className="topbar-end">
-            {themePicker}
-            <button type="button" className="btn on-bar" onClick={() => (guide.open ? closeGuide() : openGuide())} aria-pressed={guide.open}>
+            <button type="button" className="btn on-bar" onClick={openDemo} aria-label="Learn Git" aria-haspopup="dialog" title="Learn Git with an interactive demo">
+              <GraduationCap size={17} aria-hidden="true" />
+              <span>Learn Git</span>
+            </button>
+            <button type="button" className="btn on-bar" onClick={() => openGuide()} aria-label="Guide" aria-haspopup="dialog">
               <BookOpen size={15} aria-hidden="true" />
               <span>Guide</span>
             </button>
             <button
               type="button"
               className="btn on-bar"
-              onClick={() => (settingsOpen ? closeSettings() : openSettings())}
-              aria-pressed={settingsOpen}
+              onClick={openSettings}
+              aria-label="Settings" aria-haspopup="dialog"
               title="Your name on saves, and the look of the app"
             >
               <Settings size={15} aria-hidden="true" />
@@ -648,101 +679,120 @@ export function App() {
         </header>
 
         {loaded && switcherOpen && (
-          <div className="switcher" role="region" aria-label="Open a different project">
-            <OpenProject inputId="repo-path" value={repoPath} onChange={setRepoPath} onOpen={(path) => void openRepository(path)} loading={loading} autoFocus />
-            {recentList((path) => void openRepository(path))}
-          </div>
-        )}
-
-        {error && (
-          <div className="banner error" role="alert">
-            <AlertCircle size={16} aria-hidden="true" />
-            <span>{error}</span>
-            <button type="button" className="icon-btn" onClick={() => setError("")} aria-label="Dismiss message">
-              <X size={14} />
-            </button>
-          </div>
+          <Modal label="Open a different project" className="switch-layer" onClose={() => setSwitcherOpen(false)}>
+            <div className="switcher">
+              <div className="panel-heading-row">
+                <h2>Open a different project</h2>
+                <button className="icon-btn" type="button" aria-label="Close project switcher" onClick={() => setSwitcherOpen(false)}>
+                  <X size={17} />
+                </button>
+              </div>
+              {projectForm}
+              {recentList(chooseProject)}
+            </div>
+          </Modal>
         )}
 
         {loaded ? (
           <>
-            <div className="situation" role="status" aria-label="Where you are">
-              <p className="situation-where">
-                {situation.detached ? (
-                  <>
-                    <Term k="detached">You are visiting an old save point</Term>, not on a line of work.
-                  </>
-                ) : (
-                  <>
-                    You are on <strong className="situation-branch">{snapshot.currentBranch}</strong>
-                    {snapshot.currentBranch === snapshot.defaultBranch ? ", the main line of this project." : ", a side line of work."}
-                  </>
+            <div className="situation" aria-label="Project status">
+              <div className="situation-info" role="status" aria-label="Where you are">
+                <p className="situation-where">
+                  <GitBranch size={16} aria-hidden="true" />
+                  {snapshot.currentBranch === "(detached)" ? (
+                    <Term k="detached">Visiting an old save point</Term>
+                  ) : (
+                    <>
+                      <span>You are on </span>
+                      <strong className="situation-branch" title={snapshot.currentBranch}>{snapshot.currentBranch}</strong>
+                    </>
+                  )}
+                </p>
+                <p className="situation-state">
+                  {error ? "Status unavailable" : dirtyCount > 0 ? (
+                    <>
+                      <span className="unsaved-mark" aria-hidden="true" />
+                      {plural(dirtyCount, "file")} changed
+                      {edits.included.length > 0 && <span> · {edits.included.length} included</span>}
+                    </>
+                  ) : snapshot.head ? (
+                    <><Check size={16} aria-hidden="true" /> Everything is saved.</>
+                  ) : "No save points yet"}
+                </p>
+              </div>
+              <div className="situation-actions">
+                {readOnly && <span className="read-only">Read-only</span>}
+                <button type="button" className="refresh-btn" onClick={() => void refresh()} disabled={checking || loadingMore}
+                  aria-label="Refresh project"
+                  title={`${liveConnected ? "Watching Git and checking files" : "Checking files periodically"}. Last checked ${currentTime ?? "just now"}. Refresh project`}>
+                  <RefreshCw size={14} aria-hidden="true" className={checking ? "spin" : ""} />
+                  <span>{checking ? "Checking…" : error ? "Refresh" : `Checked ${currentTime}`}</span>
+                </button>
+                {dirtyCount > 0 && (!inspectingEdits || (narrow && view === "history")) && (
+                  <button type="button" className="btn primary" onClick={() => openEdits()}>
+                    Review edits <ArrowRight size={15} />
+                  </button>
                 )}
-              </p>
-              <p className="situation-state">
-                {situation.total === 0 ? (
-                  <>
-                    <Check size={15} aria-hidden="true" /> Everything is saved.
-                  </>
-                ) : (
-                  <>
-                    <span className="unsaved-mark" aria-hidden="true" />
-                    {plural(situation.total, "file")} changed since your last save point
-                    {situation.staged > 0 ? `, ${situation.staged} ready to save.` : "."}{" "}
-                    <span className="situation-next">{situation.next}</span>
-                    <button type="button" className="link-btn" onClick={() => setActiveTab("changes")}>
-                      Review your edits
-                    </button>
-                  </>
-                )}
-              </p>
+              </div>
             </div>
 
+            {error && (
+              <div className="banner error" role="alert">
+                <AlertCircle size={16} aria-hidden="true" /><span>{error}</span>
+                <button type="button" className="link-btn" onClick={() => void refresh()}>Refresh</button>
+              </div>
+            )}
             {notice && (
               <div className="banner done" role="status">
                 <Check size={16} aria-hidden="true" />
-                <span>
-                  {notice.summary} <code>{notice.command}</code>
-                </span>
-                <button type="button" className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">
+                <div className="action-result">
+                  <span>{notice.summary}</span>
+                  <details key={notice.command}>
+                    <summary>View Git commands</summary>
+                    <code>{notice.command}</code>
+                  </details>
+                </div>
+                <button type="button" className="icon-btn" onClick={dismissNotice} aria-label="Dismiss message">
                   <X size={14} />
                 </button>
               </div>
             )}
 
-            <div className="workspace">
+            <div className="workspace" data-view={view}>
               <aside className="sidebar" aria-label="Project">
-                <div className="search">
-                  <label htmlFor="commit-search" className="visually-hidden">
-                    Search save points
-                  </label>
-                  <Search size={15} aria-hidden="true" />
-                  <input
-                    ref={searchInputRef}
-                    id="commit-search"
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        stepMatch(event.shiftKey ? -1 : 1);
-                      }
-                    }}
-                    placeholder="Search notes, people, IDs"
-                    spellCheck={false}
-                  />
-                  {query && (
-                    <button type="button" className="icon-btn" onClick={() => setQuery("")} aria-label="Clear search">
-                      <X size={14} />
-                    </button>
-                  )}
-                </div>
-                {query && (
+                {snapshot.commits.length > 0 && (
+                  <div className="search">
+                    <label htmlFor="commit-search" className="visually-hidden">
+                      Search save points
+                    </label>
+                    <Search size={15} aria-hidden="true" />
+                    <input
+                      ref={searchInputRef}
+                      id="commit-search"
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          stepMatch(event.shiftKey ? -1 : 1);
+                        }
+                      }}
+                      placeholder="Search notes, people, IDs"
+                      spellCheck={false}
+                    />
+                    {query && (
+                      <button type="button" className="icon-btn" onClick={() => setQuery("")} aria-label="Clear search">
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                )}
+                {query.trim() && (
                   <div className="search-result">
-                    <span>
+                    <span role="status">
                       {matchedNodes.length > 0
-                        ? `Match ${Math.min(matchCursor + 1, matchedNodes.length)} of ${matchedNodes.length}`
-                        : "No save points match"}
+                        ? matchCursor >= 0 ? `Match ${matchCursor + 1} of ${matchedNodes.length}` : `${matchedNodes.length} ${matchedNodes.length === 1 ? "match" : "matches"}`
+                        : snapshot.truncated ? `No matches in ${snapshot.commits.length} loaded save points` : "No save points match"}
                     </span>
                     {matchedNodes.length > 0 && (
                       <span className="search-steps">
@@ -754,26 +804,40 @@ export function App() {
                         </button>
                       </span>
                     )}
+                    {snapshot.truncated && (canLoadMore ? (
+                      <button type="button" className="link-btn older-search" disabled={loadingMore} onClick={() => void loadMore()}>
+                        {loadingMore ? "Searching…" : "Search older history"}
+                      </button>
+                    ) : <span>Search is limited to 5,000 loaded save points.</span>)}
                   </div>
                 )}
 
-                <div className="tabs" role="tablist" aria-label="Project sections">
-                  {TABS.map((tab) => (
+                <div className="tabs" role="tablist" aria-label="Project sections" onKeyDown={(event) => {
+                  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                  event.preventDefault();
+                  const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+                  const index = tabs.findIndex((tab) => tab === event.target);
+                  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 :
+                    (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+                  tabs[next].focus();
+                  tabs[next].click();
+                }}>
+                  {[...(narrow ? [{ id: "history" as const, label: "History" }] : []), ...TABS].map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
                       role="tab"
                       id={`tab-${tab.id}`}
-                      aria-selected={activeTab === tab.id}
-                      aria-controls="tab-panel"
-                      className={activeTab === tab.id ? "active" : ""}
-                      onClick={() => setActiveTab(tab.id)}
+                      tabIndex={activeSection === tab.id ? 0 : -1}
+                      aria-selected={activeSection === tab.id}
+                      aria-controls={tab.id === "history" ? "map-area" : "tab-panel"}
+                      className={activeSection === tab.id ? "active" : ""}
+                      onClick={() => selectTab(tab.id)}
                     >
                       <span className="tab-label">
                         {tab.label}
                         {tab.id === "changes" && dirtyCount > 0 && <span className="tab-count">{dirtyCount}</span>}
                       </span>
-                      <span className="tab-sub">{tab.sub}</span>
                     </button>
                   ))}
                 </div>
@@ -783,10 +847,10 @@ export function App() {
                     <BranchesPanel
                       refs={refs}
                       diagram={diagram}
-                      snapshot={snapshot}
+                      key={`${snapshot.path}:${snapshot.currentBranch}`}
                       tracedLane={tracedLane}
                       onTrace={setTracedLane}
-                      onJump={setSelectedHash}
+                      onJump={jumpFromPanel}
                       canAct={canAct}
                       runAction={runAction}
                       api={api}
@@ -794,13 +858,15 @@ export function App() {
                   )}
                   {activeTab === "changes" && (
                     <ChangesPanel
-                      snapshot={snapshot}
-                      onOpenFile={openWorkingFile}
+                      key={snapshot.path}
+                      edits={edits}
+                      active={inspectingEdits}
+                      firstSave={!snapshot.head}
                       canAct={canAct}
-                      runAction={runAction}
-                      api={api}
-                      signedAs={identity?.effective ?? null}
-                      onOpenSettings={openSettings}
+                      onOpen={(path) => {
+                        if (path) edits.select(path);
+                        openEdits(true);
+                      }}
                     />
                   )}
                   {activeTab === "compare" && (
@@ -815,7 +881,7 @@ export function App() {
                       comparison={comparison}
                       highlight={highlightComparison}
                       onHighlight={setHighlightComparison}
-                      onJump={setSelectedHash}
+                      onJump={jumpFromPanel}
                       onOpenFile={openCompareFile}
                     />
                   )}
@@ -823,15 +889,24 @@ export function App() {
                 </div>
               </aside>
 
-              <main className="map-area">
+              <main id="map-area" className="map-area">
                 <RailMap
                   theme={theme}
                   repoKey={snapshot.path}
                   diagram={diagram}
                   density={density}
                   onDensityChange={handleDensityChange}
-                  selectedHash={selectedCommit?.hash ?? null}
-                  onSelect={setSelectedHash}
+                  selectedHash={inspectingEdits ? null : selectedCommit?.hash ?? null}
+                  pendingSelected={inspectingEdits}
+                  onSelect={(hash) => {
+                    selectCommit(hash);
+                    showDetails("history");
+                  }}
+                  onFindHead={() => {
+                    setTracedLane(null);
+                    setQuery("");
+                    if (headHash) selectCommit(headHash);
+                  }}
                   headHash={headHash}
                   matchedHashes={matchedHashes}
                   compareHighlight={compareHighlight}
@@ -839,26 +914,48 @@ export function App() {
                   tracedLane={tracedLane}
                   onClearTrace={() => setTracedLane(null)}
                   dirtyCount={dirtyCount}
-                  onOpenChanges={() => setActiveTab("changes")}
+                  onOpenChanges={() => openEdits()}
                   truncated={snapshot.truncated}
                   loadingMore={loadingMore}
-                  onLoadMore={() => void handleLoadMore()}
-                  liveConnected={liveConnected}
+                  onLoadMore={() => void loadMore()}
+                  canLoadMore={canLoadMore}
                 />
               </main>
 
-              <Inspector
-                commit={selectedCommit}
-                isHead={selectedCommit !== null && selectedCommit.hash === headHash}
-                details={commitDetails}
-                detailsLoading={commitDetailsLoading}
-                detailsError={commitDetailsError}
-                onJump={setSelectedHash}
-                onOpenFile={openCommitFile}
-                canAct={canAct}
-                runAction={runAction}
-                api={api}
-              />
+              <div className="detail-pane">
+                <button type="button" className="link-btn back-button narrow-only" ref={backButton} onClick={goBack}>
+                  <ArrowLeft size={16} /> Back to {backLabel}
+                </button>
+                {inspectingEdits ? (
+                  <EditInspector
+                    key={`${snapshot.path}:${snapshot.currentBranch}:${editVisit}`}
+                    snapshot={snapshot}
+                    edits={edits}
+                    canAct={canAct}
+                    signedAs={identity?.effective ?? null}
+                    onSettings={openSettings}
+                    onOpen={openWorkingFile}
+                    onCheck={checkStatus}
+                    onApply={(plan) => runAction(() => applySavePlan(snapshot.path, plan))}
+                  />
+                ) : (
+                  <Inspector
+                    key={selectedCommit?.hash}
+                    viewing={viewing}
+                    snapshot={snapshot}
+                    commit={selectedCommit}
+                    isHead={selectedCommit !== null && selectedCommit.hash === headHash}
+                    details={commitDetails}
+                    detailsLoading={commitDetailsLoading}
+                    detailsError={commitDetailsError}
+                    onJump={selectCommit}
+                    onOpenFile={openCommitFile}
+                    canAct={canAct}
+                    runAction={runAction}
+                    api={api}
+                  />
+                )}
+              </div>
             </div>
           </>
         ) : (
@@ -866,12 +963,11 @@ export function App() {
             <div className="welcome-inner">
               <h1>See your project&rsquo;s history as a map</h1>
               <p className="welcome-lede">
-                Point Visual Git at a folder that uses git. It draws every save point and line of work, explains
-                each in plain words, and shows where you are right now.
+                Open a local Git project to explore its history, see what changed and review your edits.
               </p>
 
               <div className="welcome-open">
-                <OpenProject inputId="repo-path" value={repoPath} onChange={setRepoPath} onOpen={(path) => void openRepository(path)} loading={loading} autoFocus />
+                {projectForm}
                 {defaultRepoPath && (
                   <div className="welcome-here">
                     <div>
@@ -892,36 +988,42 @@ export function App() {
                 )}
               </div>
 
-              {recentList((path) => {
-                setRepoPath(path);
-                void openRepository(path);
-              })}
+              <div className="demo-welcome">
+                <button className="btn" onClick={openDemo} aria-haspopup="dialog"><GraduationCap size={18} />Try the demo</button>
+                <span>Learn Git with a sample picnic plan. No project needed.</span>
+              </div>
+              {recentList(chooseProject)}
 
               <p className="welcome-safety">
-                Looking around never changes your files.{" "}
-                {readOnly
-                  ? "Read-only mode is on, so nothing here can change the project at all."
-                  : "The few actions that do change something always ask first and show the git command they stand for."}
+                Looking around leaves your files untouched.{" "}
+                {readOnly ? "Read-only mode is on." : "You’ll see the Git command and confirm before anything changes."}
               </p>
             </div>
           </main>
         )}
 
-        {guide.open && <GuidePanel focusTerm={guide.term} canAct={canAct} onClose={closeGuide} />}
+        {guide.open && (
+          <Modal label="Guide" className="side-layer" onClose={closeGuide}>
+            <GuidePanel focusTerm={guide.term} canAct={canAct} onClose={closeGuide} onDemo={openDemo} />
+          </Modal>
+        )}
 
         {settingsOpen && (
-          <SettingsPanel
-            repoPath={snapshot?.path ?? null}
-            projectName={snapshot?.name ?? null}
-            readOnly={readOnly}
-            theme={theme}
-            onTheme={setTheme}
-            onIdentityChange={setIdentity}
-            onClose={closeSettings}
-          />
+          <Modal label="Settings" className="side-layer" onClose={closeSettings}>
+            <SettingsPanel
+              repoPath={snapshot?.path ?? null}
+              projectName={snapshot?.name ?? null}
+              readOnly={readOnly}
+              theme={theme}
+              onTheme={setTheme}
+              onIdentityChange={setIdentity}
+              onClose={closeSettings}
+            />
+          </Modal>
         )}
 
         {diffTarget && <DiffViewer target={diffTarget} diff={diffData} loading={diffLoading} error={diffError} onClose={closeDiff} />}
+        <Demo open={demoOpen} onClose={() => setDemoOpen(false)} />
       </div>
     </GuideContext.Provider>
   );

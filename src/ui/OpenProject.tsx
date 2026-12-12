@@ -81,7 +81,10 @@ export function OpenProject({ inputId, value, onChange, onOpen, loading, autoFoc
             onFocus={() => setOpen(true)}
             onBlur={() => setTimeout(() => setOpen(false), 120)}
             onKeyDown={(event) => {
-              if (event.key === "Escape") setOpen(false);
+              if (event.key === "Escape" && showList) {
+                event.preventDefault();
+                setOpen(false);
+              }
               if (!showList) return;
               if (event.key === "ArrowDown") {
                 event.preventDefault();
@@ -98,9 +101,11 @@ export function OpenProject({ inputId, value, onChange, onOpen, loading, autoFoc
             spellCheck={false}
             autoComplete="off"
             autoFocus={autoFocus}
+            data-initial-focus={autoFocus || undefined}
             role="combobox"
             aria-expanded={showList}
-            aria-controls={`${inputId}-list`}
+            aria-controls={showList ? `${inputId}-list` : undefined}
+            aria-activedescendant={showList && active >= 0 ? `${inputId}-option-${active}` : undefined}
             aria-autocomplete="list"
           />
           {showList && (
@@ -110,6 +115,8 @@ export function OpenProject({ inputId, value, onChange, onOpen, loading, autoFoc
                   key={entry.path}
                   type="button"
                   role="option"
+                  id={`${inputId}-option-${index}`}
+                  tabIndex={-1}
                   aria-selected={index === active}
                   className={`suggest-item ${index === active ? "active" : ""}`}
                   onMouseDown={(event) => {
@@ -119,7 +126,7 @@ export function OpenProject({ inputId, value, onChange, onOpen, loading, autoFoc
                 >
                   {entry.isGitRepo ? <FolderOpen size={14} aria-hidden="true" /> : <Folder size={14} aria-hidden="true" />}
                   <span className="suggest-path">{entry.path}</span>
-                  {entry.isGitRepo && <span className="suggest-mark">has history</span>}
+                  {entry.isGitRepo && <span className="suggest-mark">Git project</span>}
                 </button>
               ))}
             </div>
@@ -144,7 +151,7 @@ export function OpenProject({ inputId, value, onChange, onOpen, loading, autoFoc
         </button>
       </div>
       <p className="field-help">
-        Click <strong>Browse…</strong> to pick the folder, or type its full path. Folders with history are marked.
+        Click <strong>Browse…</strong> to pick the folder, or type its full path. Look for the “Git project” label.
       </p>
       {browsing && (
         <FolderBrowser

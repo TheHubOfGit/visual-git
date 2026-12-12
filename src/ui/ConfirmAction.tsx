@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 
 type ConfirmActionProps = {
@@ -17,6 +17,13 @@ export function ConfirmAction({ title, children, command, confirmLabel, onConfir
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const group = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = group.current;
+    element?.focus({ preventScroll: true });
+    element?.scrollIntoView?.({ block: "nearest" });
+  }, []);
+
   async function handleConfirm() {
     setBusy(true);
     setError("");
@@ -29,7 +36,7 @@ export function ConfirmAction({ title, children, command, confirmLabel, onConfir
   }
 
   return (
-    <div className="confirm" role="group" aria-label={title}>
+    <div ref={group} className="confirm" role="group" tabIndex={-1} aria-label={title}>
       <p className="confirm-title">{title}</p>
       <div className="confirm-body">{children}</div>
       <p className="confirm-command">

@@ -171,6 +171,28 @@ describe("safe write actions", () => {
     }
   });
 
+  it("checks working state and enforces the reviewed version and read-only mode", async () => {
+    const response = await post(`${baseUrl}/api/status`, { path: repo });
+    expect(response.status).toBe(200);
+    const state = await response.json();
+    expect(state.currentBranch).toBe("main");
+    expect(state.commits).toBeUndefined();
+    expect(state.status.files).toEqual([{ path: "b.txt", index: "?", workingTree: "?" }]);
+    const plan = { path: repo, version: state.status.version, include: ["b.txt"], leaveOut: [] };
+    expect((await post(`${readOnlyUrl}/api/actions/apply`, plan)).status).toBe(403);
+    expect((await post(`${baseUrl}/api/actions/apply`, { ...plan, message: " " })).status).toBe(400);
+    const stale = await post(`${baseUrl}/api/actions/apply`, { ...plan, version: "old" });
+    expect(stale.status).toBe(422);
+    expect((await stale.json()).error).toContain("changed during review");
+    const preview = await post(`${baseUrl}/api/working-diff`, { path: repo, filePath: "b.txt", scope: "unstaged" });
+    expect((await preview.json()).patch).toContain("+two");
+    expect((await post(`${baseUrl}/api/working-diff`, { path: repo, filePath: "b.txt", scope: "unknown" })).status).toBe(400);
+    const invalid = await post(`${baseUrl}/api/repository`, { path: fakeHome });
+    expect(invalid.status).toBe(422);
+    expect((await invalid.json()).error).toMatch(/no Git history.*Git project/);
+    expect((await status()).status.files).toEqual(state.status.files);
+  });
+
   it("stages and unstages a file without touching its contents", async () => {
     const staged = await post(`${baseUrl}/api/actions/stage`, { path: repo, files: ["b.txt"] });
     expect(staged.status).toBe(200);

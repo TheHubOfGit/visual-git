@@ -26,7 +26,7 @@ function snapshot(partial: Partial<GitRepositorySnapshot>): GitRepositorySnapsho
     defaultBranch: "main",
     head: "",
     remotes: [],
-    status: { clean: true, files: [] },
+    status: { clean: true, files: [], version: "clean" },
     commits: [],
     truncated: false,
     ...partial

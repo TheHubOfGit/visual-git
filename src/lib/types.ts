@@ -92,22 +92,38 @@ export type GitDiagram = {
 
 export type GitStatusFile = {
   path: string;
+  oldPath?: string;
   index: string;
   workingTree: string;
 };
 
-export type GitRepositorySnapshot = {
-  path: string;
-  name: string;
+export type GitWorkingState = {
   currentBranch: string;
-  /** The repository's trunk (origin/HEAD, else main/master/…, else the current branch). */
-  defaultBranch: string;
   head: string;
-  remotes: string[];
   status: {
     clean: boolean;
     files: GitStatusFile[];
+    /** Identifies the branch, index and file versions a person reviewed. */
+    version: string;
   };
+};
+
+export type WorkingDiffScope = "staged" | "unstaged" | "all";
+
+export type SavePlan = {
+  version: string;
+  include: string[];
+  leaveOut: string[];
+  /** Omit to apply the selection without making a save point. */
+  message?: string;
+};
+
+export type GitRepositorySnapshot = GitWorkingState & {
+  path: string;
+  name: string;
+  /** The repository's trunk (origin/HEAD, else main/master/…, else the current branch). */
+  defaultBranch: string;
+  remotes: string[];
   commits: GitCommit[];
   /** True when more history exists beyond the loaded `commits`. */
   truncated: boolean;

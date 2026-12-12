@@ -1,3 +1,4 @@
+import { Modal } from "./Modal";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUp, ChevronRight, Folder, FolderGit2, HardDrive, Home, Loader2, Monitor, X } from "lucide-react";
@@ -72,7 +73,6 @@ export function FolderBrowser({ startPath, onPick, onClose }: FolderBrowserProps
   const [filter, setFilter] = useState("");
   const [showHidden, setShowHidden] = useState(false);
   const [target, setTarget] = useState<string | undefined>(() => startPath || readLastFolder());
-  const filterRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const fellBack = useRef(false);
 
@@ -104,18 +104,6 @@ export function FolderBrowser({ startPath, onPick, onClose }: FolderBrowserProps
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, showHidden]);
 
-  useEffect(() => {
-    filterRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
-
   const entries = useMemo(() => {
     const all = listing?.entries ?? [];
     const needle = filter.trim().toLowerCase();
@@ -134,17 +122,12 @@ export function FolderBrowser({ startPath, onPick, onClose }: FolderBrowserProps
   }
 
   return createPortal(
-    <div
-      className="modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div className="folder-browser" role="dialog" aria-modal="true" aria-labelledby="folder-browser-title">
+    <Modal className="modal-backdrop" label="Choose a project folder" onClose={onClose}>
+      <div className="folder-browser">
         <header className="folder-browser-head">
           <div>
             <h2 id="folder-browser-title">Choose a project folder</h2>
-            <p className="folder-browser-sub">Folders marked &ldquo;has history&rdquo; are projects Visual Git can open.</p>
+            <p className="folder-browser-sub">Choose Open beside a Git project, or select a folder to look inside.</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close folder browser">
             <X size={16} />
@@ -203,7 +186,7 @@ export function FolderBrowser({ startPath, onPick, onClose }: FolderBrowserProps
               </label>
               <input
                 id="folder-filter"
-                ref={filterRef}
+                data-initial-focus
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
                 onKeyDown={(event) => {
@@ -252,7 +235,7 @@ export function FolderBrowser({ startPath, onPick, onClose }: FolderBrowserProps
                           <Folder size={16} aria-hidden="true" />
                         )}
                         <span className="folder-name">{entry.name}</span>
-                        {entry.isGitRepo && <span className="suggest-mark">has history</span>}
+                        {entry.isGitRepo && <span className="suggest-mark">Git project</span>}
                       </button>
                       {entry.isGitRepo && (
                         <button type="button" className="btn small" onClick={() => pick(entry.path)} aria-label={`Open ${entry.name}`}>
@@ -285,7 +268,7 @@ export function FolderBrowser({ startPath, onPick, onClose }: FolderBrowserProps
                   ? "Pick a drive to look inside."
                   : projectCount > 0
                     ? `${projectCount === 1 ? "1 project" : `${projectCount} projects`} in this folder. Click Open next to one.`
-                    : "Click a folder to look inside. Projects show a “has history” tag."}
+                    : "Click a folder to look inside. Projects show a “Git project” tag."}
               </p>
               <button type="button" className="btn" onClick={onClose}>
                 Cancel
@@ -294,7 +277,7 @@ export function FolderBrowser({ startPath, onPick, onClose }: FolderBrowserProps
           )}
         </footer>
       </div>
-    </div>,
+    </Modal>,
     document.body
   );
 }
