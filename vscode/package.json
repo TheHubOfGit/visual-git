@@ -1,0 +1,103 @@
+{
+  "name": "visual-git-history",
+  "displayName": "Visual Git \u2014 History & Timeline",
+  "description": "Follow branch routes, explore file history and compare commits on an interactive timeline.",
+  "version": "0.2.0",
+  "publisher": "TheHubOfGit",
+  "license": "MIT",
+  "repository": "https://github.com/TheHubOfGit/visual-git",
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Visualization",
+    "SCM Providers"
+  ],
+  "icon": "dist/icon.png",
+  "main": "./dist/extension.cjs",
+  "extensionDependencies": [
+    "vscode.git"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "visualGit.map",
+        "category": "Visual Git",
+        "title": "Open History Map",
+        "icon": "$(git-graph)"
+      },
+      {
+        "command": "visualGit.file",
+        "category": "Visual Git",
+        "title": "Show File Timeline",
+        "icon": "$(history)"
+      },
+      {
+        "command": "visualGit.learn",
+        "category": "Visual Git",
+        "title": "Learn Git"
+      },
+      {
+        "command": "visualGit.show",
+        "category": "Visual Git",
+        "title": "Show Sidebar"
+      }
+    ],
+    "menus": {
+      "scm/title": [
+        {
+          "command": "visualGit.map",
+          "when": "scmProvider == git",
+          "group": "navigation@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "visualGit.file",
+          "when": "!explorerResourceIsFolder && resourceScheme == file",
+          "group": "navigation@80"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "visualGit.file",
+          "when": "resourceScheme == file",
+          "group": "navigation@90"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "visualGit.file",
+          "when": "resourceScheme == file"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "visualGit",
+          "title": "Visual Git",
+          "icon": "branch.svg"
+        }
+      ]
+    },
+    "views": {
+      "visualGit": [
+        {
+          "id": "visualGit.sidebar",
+          "name": "History",
+          "icon": "branch.svg",
+          "type": "webview"
+        }
+      ]
+    }
+  }
+}

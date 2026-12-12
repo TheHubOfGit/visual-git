@@ -986,3 +986,19 @@ export async function clearProjectIdentity(repoPath: string): Promise<GitActionR
     command: "git config --unset user.name && git config --unset user.email"
   };
 }
+
+/** Revisions touching one workspace file, newest first, including its former names. */
+export async function readFileTimeline(root: string, file: string, limit: number) {
+  const raw = await runGit(root, ["--literal-pathspecs", "log", "--follow", "--decorate=full",
+    "--max-count=" + (limit + 1), "--pretty=format:" + gitLogFormat, "HEAD", "--", file]);
+  const commits = parseGitLog(raw);
+  return { commits: commits.slice(0, limit), truncated: commits.length > limit };
+}
+
+/** Compare the two exact snapshots, including when neither is an ancestor of the other. */
+export async function readSnapshotDiff(root: string, base: string, hash: string): Promise<GitCommitDetails> {
+  if (![base, hash].every(id => HASH_PATTERN.test(id))) throw new Error("Invalid commit ID.");
+  const [names, stats] = await Promise.all(["--name-status", "--numstat"].map(flag =>
+    runGit(root, ["diff", "--no-ext-diff", "-M", "-z", flag, base, hash, "--"])));
+  return { hash, base, files: parseChangedFiles(names, stats) };
+}

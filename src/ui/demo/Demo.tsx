@@ -5,9 +5,9 @@ import { Scene } from "./Scene";
 import { chapters, defaults, extra, practice, story, type Round } from "./story";
 import { Practice } from "./Practice";
 
-type DemoProps = { open: boolean; onClose: () => void };
+type DemoProps = { lesson?: { chapter: number }; open: boolean; onClose: () => void };
 
-export function Demo({ open, onClose }: DemoProps) {
+export function Demo({ open, onClose, lesson }: DemoProps) {
   const [answers, setAnswers] = useState(defaults);
   const [index, setIndex] = useState(0);
   const [visited, setVisited] = useState(new Set<number>());
@@ -18,6 +18,9 @@ export function Demo({ open, onClose }: DemoProps) {
   const [round, setRound] = useState<(Round & { before: Round["repo"] })>();
   const heading = useRef<HTMLHeadingElement>(null);
   const frames = useMemo(() => open ? story({ ...answers, message: answers.message.trim() || defaults.message }) : [], [answers, open]);
+  useEffect(() => {
+    if (open && lesson) go(Math.max(0, frames.findIndex(f => f.chapter === lesson.chapter)), true);
+  }, [lesson]);
   const frame = frames[index];
   const last = index === frames.length - 1;
 

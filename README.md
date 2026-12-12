@@ -14,7 +14,7 @@ The demo simulates Git in the browser. Commands and short commit IDs illustrate 
 
 ## Install
 
-Download [Windows (.zip)](https://github.com/TheHubOfGit/visual-git/releases/download/v0.4.0/visual-git-0.4.0.zip) or [macOS and Linux (.tar.gz)](https://github.com/TheHubOfGit/visual-git/releases/download/v0.4.0/visual-git-0.4.0.tar.gz). See [the latest release](https://github.com/TheHubOfGit/visual-git/releases/latest) for updates.
+Download the [VS Code extension (.vsix)](https://github.com/TheHubOfGit/visual-git/releases/download/v0.5.0/visual-git-vscode-0.2.0.vsix), [Windows (.zip)](https://github.com/TheHubOfGit/visual-git/releases/download/v0.5.0/visual-git-0.5.0.zip) or [macOS and Linux (.tar.gz)](https://github.com/TheHubOfGit/visual-git/releases/download/v0.5.0/visual-git-0.5.0.tar.gz). See [the latest release](https://github.com/TheHubOfGit/visual-git/releases/latest) for updates.
 
 Visual Git runs entirely on your own computer. Neither installer needs administrator rights or sudo.
 
@@ -67,7 +67,7 @@ npm install
 npm run release
 ```
 
-This builds the UI, bundles the server into one dependency-free file (`build/cli.mjs`), and writes `release/visual-git/` plus `release/visual-git-<version>.zip` (Windows) and `.tar.gz` (macOS/Linux). The archives are about 1 MB and work on any machine with or without Node.js. The installer and launcher sources live in `packaging/`.
+With Node.js 22 or newer, this packages the VS Code extension in `release/`, builds the UI, bundles the server into one dependency-free file (`build/cli.mjs`), and writes `release/visual-git/` plus `release/visual-git-<version>.zip` (Windows) and `.tar.gz` (macOS/Linux). The archives are about 1 MB and work on any machine with or without Node.js. The installer and launcher sources live in `packaging/`.
 
 ## Development
 
@@ -114,3 +114,9 @@ npm run dev
 npm start          # run the CLI against the current directory
 npm run release    # build the installable archives in release/
 ```
+
+## VS Code extension
+
+The [VS Code extension](vscode/README.md) runs inside the editor and shares the history map, Git readers and interactive tutorial with the standalone application. It does not require the web server.
+
+Download the [VSIX](https://github.com/TheHubOfGit/visual-git/releases/download/v0.5.0/visual-git-vscode-0.2.0.vsix). In VS Code, run **Extensions: Install from VSIX…**, select the downloaded file, open a trusted Git project and run **Visual Git: Show Sidebar**. For a single file, right-click it in Explorer and choose **Visual Git: Show File Timeline**.

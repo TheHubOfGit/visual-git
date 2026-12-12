@@ -11,9 +11,9 @@ const { version } = JSON.parse(readFileSync(path.join(root, "package.json"), "ut
 const releaseDir = path.join(root, "release");
 const out = path.join(releaseDir, "visual-git");
 
-for (const needed of ["build/cli.mjs", "dist/index.html"]) {
+for (const needed of ["build/cli.mjs", "dist/index.html", "build/visual-git.vsix"]) {
   if (!existsSync(path.join(root, needed))) {
-    console.error(`Missing ${needed}. Run "npm run build" first (or use "npm run release").`);
+    console.error(`Missing ${needed}. Run "npm run release" (or use "npm run release").`);
     process.exit(1);
   }
 }
@@ -30,6 +30,11 @@ writeFileSync(
 writeFileSync(path.join(out, "VERSION"), `${version}\n`);
 
 // Windows scripts need CRLF line endings; shell scripts need LF and the executable bit.
+const extension = JSON.parse(readFileSync(path.join(root, "vscode/package.json"), "utf8"));
+const vsix = `visual-git-vscode-${extension.version}.vsix`;
+copyFileSync(path.join(root, "build/visual-git.vsix"), path.join(releaseDir, vsix));
+console.log(`VS Code extension: release/${vsix}`);
+
 const packaging = path.join(root, "packaging");
 for (const name of readdirSync(packaging)) {
   if (/\.(ico|png)$/i.test(name)) {

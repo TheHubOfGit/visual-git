@@ -1,6 +1,6 @@
 {
   "name": "visual-git",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Visualize real local Git repositories from their .git data.",
   "type": "module",
   "bin": {
@@ -23,8 +23,10 @@
     "test:watch": "vitest",
     "build": "tsc -p tsconfig.json && vite build && node scripts/bundle-server.mjs",
     "prepare": "vite build && node scripts/bundle-server.mjs",
-    "release": "npm run build && node scripts/build-release.mjs",
-    "preview": "vite preview --host 127.0.0.1"
+    "release": "npm run build && npm run vscode:package && node scripts/build-release.mjs",
+    "preview": "vite preview --host 127.0.0.1",
+    "vscode:build": "tsc -p vscode && node scripts/build-vscode.mjs",
+    "vscode:package": "npm run vscode:build && cd vscode && vsce package --no-dependencies --out ../build/visual-git.vsix"
   },
   "keywords": [
     "git",
@@ -34,10 +36,6 @@
   "author": "",
   "license": "MIT",
   "devDependencies": {
-    "esbuild": "^0.28.0",
-    "express": "^5.2.1",
-    "tsx": "^4.21.0",
-    "zod": "^4.1.13",
     "@fontsource/courier-prime": "^5.3.0",
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/ibm-plex-sans-condensed": "^5.3.0",
@@ -51,14 +49,20 @@
     "@types/node": "^25.0.0",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
+    "@types/vscode": "^1.96.0",
     "@vitejs/plugin-react": "^5.1.1",
+    "@vscode/vsce": "^4.1.1",
     "concurrently": "^10.0.3",
+    "esbuild": "^0.28.0",
+    "express": "^5.2.1",
     "jsdom": "^27.3.0",
     "lucide-react": "^0.556.0",
     "react": "^19.2.1",
     "react-dom": "^19.2.1",
+    "tsx": "^4.21.0",
     "typescript": "^5.9.3",
     "vite": "^7.2.7",
-    "vitest": "^4.0.15"
+    "vitest": "^4.0.15",
+    "zod": "^4.1.13"
   }
 }
